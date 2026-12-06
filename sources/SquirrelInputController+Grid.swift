@@ -415,34 +415,7 @@ private extension SquirrelInputController {
     gridState.activeRow = layout.activeRow
     gridState.activeCellIndex = layout.activeCellIndexInRow
     _ = rimeAPI.highlight_candidate(session, cell.globalIndex)
-    if inlineCandidate {
-      updateInlineCandidatePreview()
-    }
+    updateInlineCandidate()
     presentGridLayout(layout, panel: panel)
-  }
-
-  func updateInlineCandidatePreview() {
-    var ctx = RimeContext_stdbool.rimeStructInit()
-    guard rimeAPI.get_context(session, &ctx) else { return }
-    defer { _ = rimeAPI.free_context(&ctx) }
-    let preedit = ctx.composition.preedit.map { String(cString: $0) } ?? ""
-    let start = String.Index(preedit.utf8.index(preedit.utf8.startIndex, offsetBy: Int(ctx.composition.sel_start)), within: preedit) ?? preedit.startIndex
-    let end = String.Index(preedit.utf8.index(preedit.utf8.startIndex, offsetBy: Int(ctx.composition.sel_end)), within: preedit) ?? preedit.startIndex
-    let caretPos = String.Index(preedit.utf8.index(preedit.utf8.startIndex, offsetBy: Int(ctx.composition.cursor_pos)), within: preedit) ?? preedit.startIndex
-    var candidatePreview = ctx.commit_text_preview.map { String(cString: $0) } ?? ""
-    let endOfCandidatePreview = candidatePreview.endIndex
-    if inlinePreedit && caretPos >= end && caretPos < preedit.endIndex {
-      candidatePreview += preedit[caretPos...]
-    }
-    let clampedStart = min(start, candidatePreview.endIndex)
-    let clampedCaret = caretPos <= clampedStart ? caretPos : endOfCandidatePreview
-    show(
-      preedit: candidatePreview,
-      selRange: NSRange(
-        location: clampedStart.utf16Offset(in: candidatePreview),
-        length: candidatePreview.utf16.distance(from: clampedStart, to: candidatePreview.endIndex)
-      ),
-      caretPos: clampedCaret.utf16Offset(in: candidatePreview)
-    )
   }
 }

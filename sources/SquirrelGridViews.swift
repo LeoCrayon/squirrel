@@ -38,12 +38,22 @@ private final class SquirrelGridTransitionCellView: NSView {
 
 final class SquirrelGridPillView: NSView {
   override var isFlipped: Bool { true }
+
+  override init(frame frameRect: NSRect) {
+    super.init(frame: frameRect)
+    wantsLayer = true
+    isHidden = true
+  }
+
+  required init?(coder: NSCoder) {
+    fatalError("init(coder:) has not been implemented")
+  }
 }
 
 final class SquirrelGridOverlayView: NSView {
   override var isFlipped: Bool { true }
 
-  var drawsHighlightedText: Bool = false
+  let drawsHighlightedText: Bool
   var gridLayout: SquirrelGridLayout?
   lazy var gridTextMaskLayer: CALayer = {
     let layer = CALayer()
@@ -61,6 +71,18 @@ final class SquirrelGridOverlayView: NSView {
   private var transitionClipView: FlippedClipView?
   private var transitionCleanupWorkItem: DispatchWorkItem?
   private var transitionGeneration: Int = 0
+
+  init(frame frameRect: NSRect, drawsHighlightedText: Bool) {
+    self.drawsHighlightedText = drawsHighlightedText
+    super.init(frame: frameRect)
+    wantsLayer = true
+    layerContentsRedrawPolicy = .onSetNeedsDisplay
+    isHidden = true
+  }
+
+  required init?(coder: NSCoder) {
+    fatalError("init(coder:) has not been implemented")
+  }
 
   func clearCellTransitions(redrawImmediately: Bool = false) {
     transitionGeneration &+= 1
@@ -196,19 +218,41 @@ final class SquirrelGridOverlayView: NSView {
   }
 }
 
+// What the view last drew for the grid, used to decide which changes animate.
+struct SquirrelGridAnimationState {
+  var lastCompositionID: Int?
+  var lastExpanded = false
+  var lastViewportTopRow = 0
+  var lastCardSize: NSSize = .zero
+  var lastRow0Cells: [SquirrelGridCell] = []
+}
+
 extension SquirrelView {
   var isEffectiveAppearanceDark: Bool {
     self.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
   }
 
   func resetGridAnimationState() {
-    lastGridCompositionID = nil
-    lastGridExpanded = false
-    lastGridViewportTopRow = 0
-    lastGridCardSize = .zero
-    lastGridRow0Cells = []
+    gridAnimationState = SquirrelGridAnimationState()
     gridOverlayView.clearCellTransitions()
     gridHighlightOverlayView.clearCellTransitions()
+  }
+
+  // The classic candidate list takes over the view: tear the grid down.
+  func leaveGridMode() {
+    gridLayout = nil
+    gridOverlayView.gridLayout = nil
+    gridOverlayView.layer?.mask = nil
+    gridHighlightOverlayView.gridLayout = nil
+    gridHighlightOverlayView.layer?.mask = nil
+    gridRootLayer?.removeFromSuperlayer()
+    gridRootLayer = nil
+    gridAnimationState.lastCompositionID = nil
+    gridAnimationState.lastCardSize = .zero
+    textView.isHidden = false
+    gridOverlayView.isHidden = true
+    gridActivePillView.isHidden = true
+    gridHighlightOverlayView.isHidden = true
   }
 
   func drawGrid(_ layout: SquirrelGridLayout, resizeAnchor: SquirrelGridResizeAnchor = .top, animateResize: Bool = true) {
@@ -389,9 +433,9 @@ private extension SquirrelView {
   func updateGridLayers(_ layout: SquirrelGridLayout, resizeAnchor: SquirrelGridResizeAnchor, animateResize: Bool) {
     let theme = currentTheme
     let targetCardRect = NSRect(origin: gridContentOrigin, size: layout.panelSize)
-    let shouldAnimate = theme.gridAnimation && (lastGridCompositionID == layout.compositionID)
-    let expandChanged = layout.isExpanded != lastGridExpanded
-    let sizeChanged = lastGridCardSize != .zero && lastGridCardSize != layout.panelSize
+    let shouldAnimate = theme.gridAnimation && (gridAnimationState.lastCompositionID == layout.compositionID)
+    let expandChanged = layout.isExpanded != gridAnimationState.lastExpanded
+    let sizeChanged = gridAnimationState.lastCardSize != .zero && gridAnimationState.lastCardSize != layout.panelSize
     let shouldAnimateResize = shouldAnimate && sizeChanged && animateResize
 
     var fromCardRect: NSRect?
@@ -401,15 +445,15 @@ private extension SquirrelView {
         fromCardRect = NSRect(
           x: gridContentOrigin.x,
           y: gridContentOrigin.y,
-          width: lastGridCardSize.width,
-          height: lastGridCardSize.height
+          width: gridAnimationState.lastCardSize.width,
+          height: gridAnimationState.lastCardSize.height
         )
       case .bottom:
         fromCardRect = NSRect(
           x: gridContentOrigin.x,
-          y: gridContentOrigin.y + (layout.panelSize.height - lastGridCardSize.height),
-          width: lastGridCardSize.width,
-          height: lastGridCardSize.height
+          y: gridContentOrigin.y + (layout.panelSize.height - gridAnimationState.lastCardSize.height),
+          width: gridAnimationState.lastCardSize.width,
+          height: gridAnimationState.lastCardSize.height
         )
       }
     }
@@ -432,15 +476,15 @@ private extension SquirrelView {
       CATransaction.commit()
     }
 
-    if shouldAnimate && expandChanged && lastGridViewportTopRow == 0 && layout.viewportTopRow == 0 {
+    if shouldAnimate && expandChanged && gridAnimationState.lastViewportTopRow == 0 && layout.viewportTopRow == 0 {
       runGridReflowTransitions(layout: layout)
     }
 
-    lastGridCompositionID = layout.compositionID
-    lastGridExpanded = layout.isExpanded
-    lastGridViewportTopRow = layout.viewportTopRow
-    lastGridCardSize = layout.panelSize
-    lastGridRow0Cells = layout.viewportTopRow == 0 ? (layout.visibleRows.first?.cells ?? []) : []
+    gridAnimationState.lastCompositionID = layout.compositionID
+    gridAnimationState.lastExpanded = layout.isExpanded
+    gridAnimationState.lastViewportTopRow = layout.viewportTopRow
+    gridAnimationState.lastCardSize = layout.panelSize
+    gridAnimationState.lastRow0Cells = layout.viewportTopRow == 0 ? (layout.visibleRows.first?.cells ?? []) : []
   }
 
   // swiftlint:disable:next cyclomatic_complexity
@@ -619,7 +663,7 @@ private extension SquirrelView {
     }
     if layout.isExpanded && !layout.activeRowRect.isEmpty {
       gridActiveRowBorderLayer.isHidden = false
-      applyAnimatedRect(layout.activeRowRect, to: gridActiveRowBorderLayer, cornerRadius: max(cellRadius, 6), animated: shouldAnimate && lastGridExpanded)
+      applyAnimatedRect(layout.activeRowRect, to: gridActiveRowBorderLayer, cornerRadius: max(cellRadius, 6), animated: shouldAnimate && gridAnimationState.lastExpanded)
       applyOpacity(1, to: gridActiveRowBorderLayer, animated: shouldAnimate && expandChanged)
     } else {
       applyOpacity(0, to: gridActiveRowBorderLayer, animated: shouldAnimate && expandChanged)
@@ -669,7 +713,7 @@ private extension SquirrelView {
       gridChevronLayer.position = NSPoint(x: buttonRect.midX, y: buttonRect.midY)
 
       let targetAngle: CGFloat = layout.isExpanded ? .pi : 0
-      let fromAngle = (gridChevronLayer.presentation()?.value(forKeyPath: "transform.rotation.z") as? CGFloat) ?? (lastGridExpanded ? .pi : 0)
+      let fromAngle = (gridChevronLayer.presentation()?.value(forKeyPath: "transform.rotation.z") as? CGFloat) ?? (gridAnimationState.lastExpanded ? .pi : 0)
       gridChevronLayer.transform = CATransform3DMakeRotation(targetAngle, 0, 0, 1)
       if shouldAnimate && expandChanged {
         let rotAnim = CABasicAnimation(keyPath: "transform.rotation.z")
@@ -687,12 +731,12 @@ private extension SquirrelView {
   }
 
   func runGridReflowTransitions(layout: SquirrelGridLayout) {
-    let prevRow0ByIndex = Dictionary(uniqueKeysWithValues: lastGridRow0Cells.map { ($0.globalIndex, $0.frame.minX) })
+    let prevRow0ByIndex = Dictionary(uniqueKeysWithValues: gridAnimationState.lastRow0Cells.map { ($0.globalIndex, $0.frame.minX) })
     var specs = [SquirrelGridCellTransitionSpec]()
 
     if layout.isExpanded {
       let newRow0Cells = layout.visibleRows.first?.cells ?? []
-      let row0PushedDown = lastGridRow0Cells.count > newRow0Cells.count
+      let row0PushedDown = gridAnimationState.lastRow0Cells.count > newRow0Cells.count
 
       for cell in newRow0Cells {
         if let prevX = prevRow0ByIndex[cell.globalIndex] {
