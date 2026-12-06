@@ -6,7 +6,6 @@
 //
 
 import Foundation
-import CoreGraphics
 
 infix operator ?= : AssignmentPrecedence
 // swiftlint:disable:next operator_whitespace
