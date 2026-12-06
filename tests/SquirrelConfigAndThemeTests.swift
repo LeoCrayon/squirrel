@@ -42,7 +42,6 @@ final class SquirrelConfigAndThemeTests: XCTestCase {
 
   func testThemeLoadSupportsGridPagingModeOverride() {
     let defaultTheme = SquirrelTheme()
-    XCTAssertFalse(defaultTheme.expandableGrid)
     XCTAssertEqual(defaultTheme.gridPagingMode, .row)
 
     let globalPageMock = MockSquirrelConfig()

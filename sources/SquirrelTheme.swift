@@ -78,7 +78,7 @@ final class SquirrelTheme {
   private(set) var inlinePreedit = false
   private(set) var inlineCandidate = false
   private(set) var showPaging = false
-  private(set) var expandableGrid = false
+  private(set) var expandableGrid = true
   private(set) var gridAnimation = true
   private(set) var gridMaxColumns: Int = 0
   private(set) var gridExpandedColumns: Int = 0
