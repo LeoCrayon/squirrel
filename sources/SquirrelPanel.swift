@@ -15,56 +15,34 @@ final class SquirrelPanel: NSPanel {
   var inputController: SquirrelInputController?
 
   var position: NSRect
-  var screenRect: NSRect = .zero
-  var visibleScreenRect: NSRect = .zero
+  private(set) var screenRect: NSRect = .zero
+  private(set) var visibleScreenRect: NSRect = .zero
   private var maxHeight: CGFloat = 0
 
-  var statusMessage: String = ""
-  var statusTimer: Timer?
+  private var statusMessage: String = ""
+  private var statusTimer: Timer?
 
-  var preedit: String = ""
-  var selRange: NSRange = .empty
-  var caretPos: Int = 0
+  private var preedit: String = ""
+  private var selRange: NSRange = .empty
+  private(set) var caretPos: Int = 0
   private var candidates: [String] = .init()
   private var comments: [String] = .init()
   private var labels: [String] = .init()
   private var index: Int = 0
   private var cursorIndex: Int = 0
-  var scrollDirection: CGVector = .zero
-  var scrollTime: Date = .distantPast
+  private var scrollDirection: CGVector = .zero
+  private var scrollTime: Date = .distantPast
   private var page: Int = 0
   private var lastPage: Bool = true
   private var pagingUp: Bool?
-  var gridPressedHit: SquirrelGridHitResult = .none
-  var lastGridCardScreenRect: NSRect = .zero
-  var lastGridWasAboveCursor = false
-  var lastGridCompositionID: Int?
-  var gridCollapseResizeWorkItem: DispatchWorkItem?
-  var gridActiveShrinkTargetSize: NSSize?
+  var gridPresentation = SquirrelGridPanelState()
 
   init(position: NSRect) {
     self.position = position
     self.view = SquirrelView(frame: position)
     self.back = Self.makeBackgroundView()
-    if #available(macOS 26.0, *) {
-      let glass = NSGlassEffectView()
-      glass.style = .regular
-      glass.tintColor = nil
-      glass.wantsLayer = true
-      glass.isHidden = true
-      self.gridGlassBack = glass
-    } else {
-      self.gridGlassBack = nil
-    }
-    let blur = NSVisualEffectView()
-    blur.blendingMode = .behindWindow
-    blur.material = .hudWindow
-    blur.state = .active
-    blur.wantsLayer = true
-    blur.layer?.cornerCurve = .continuous
-    blur.layer?.masksToBounds = true
-    blur.isHidden = true
-    self.gridBlurBack = blur
+    self.gridGlassBack = Self.makeGridGlassBackdrop()
+    self.gridBlurBack = Self.makeGridBlurBackdrop()
     super.init(contentRect: position, styleMask: .nonactivatingPanel, backing: .buffered, defer: true)
     self.level = .init(Int(CGShieldingWindowLevel()))
     self.hasShadow = true
@@ -97,27 +75,6 @@ final class SquirrelPanel: NSPanel {
   }
   var inlineCandidate: Bool {
     view.currentTheme.inlineCandidate
-  }
-  var isExpandableGridEnabled: Bool {
-    view.currentTheme.expandableGrid && view.currentTheme.linear && !view.currentTheme.vertical
-  }
-  var gridMaxColumnsConfig: Int {
-    view.currentTheme.gridMaxColumns
-  }
-  var gridExpandedColumnsConfig: Int {
-    view.currentTheme.gridExpandedColumns
-  }
-  var gridVisibleRowsConfig: Int {
-    view.currentTheme.gridVisibleRows
-  }
-  var gridTopMarginConfig: Int {
-    view.currentTheme.gridTopMarginRows
-  }
-  var gridBottomMarginConfig: Int {
-    view.currentTheme.gridBottomMarginRows
-  }
-  var gridPagingModeConfig: SquirrelTheme.GridPagingMode {
-    view.currentTheme.gridPagingMode
   }
 
   // swiftlint:disable:next cyclomatic_complexity
@@ -206,13 +163,7 @@ final class SquirrelPanel: NSPanel {
   func hide() {
     statusTimer?.invalidate()
     statusTimer = nil
-    gridCollapseResizeWorkItem?.cancel()
-    gridCollapseResizeWorkItem = nil
-    gridActiveShrinkTargetSize = nil
-    lastGridCardScreenRect = .zero
-    lastGridWasAboveCursor = false
-    lastGridCompositionID = nil
-    view.resetGridAnimationState()
+    resetGridPresentation()
     orderOut(nil)
     maxHeight = 0
   }
@@ -358,6 +309,16 @@ final class SquirrelPanel: NSPanel {
     show()
   }
 
+  func updateGrid(_ layout: SquirrelGridLayout, preedit: String, selRange: NSRange, caretPos: Int) {
+    self.preedit = preedit
+    self.selRange = selRange
+    self.caretPos = caretPos
+    statusMessage = ""
+    statusTimer?.invalidate()
+    statusTimer = nil
+    showGrid(layout)
+  }
+
   func updateStatus(long longMessage: String, short shortMessage: String) {
     let theme = view.currentTheme
     switch theme.statusMessageType {
@@ -423,15 +384,7 @@ private extension SquirrelPanel {
 
   // swiftlint:disable:next cyclomatic_complexity
   func show() {
-    gridCollapseResizeWorkItem?.cancel()
-    gridCollapseResizeWorkItem = nil
-    gridActiveShrinkTargetSize = nil
-    gridGlassBack?.isHidden = true
-    gridBlurBack.isHidden = true
-    view.gridActivePillView.isHidden = true
-    view.gridHighlightOverlayView.isHidden = true
-    self.hasShadow = true
-    back.layer?.mask = view.shape
+    leaveGridPresentation()
     currentScreen()
     let theme = view.currentTheme
     if theme.native || view.darkTheme.available {

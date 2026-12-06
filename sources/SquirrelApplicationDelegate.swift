@@ -14,7 +14,6 @@ final class SquirrelApplicationDelegate: NSObject, NSApplicationDelegate, SPUSta
   static let rimeWikiURL = URL(string: "https://github.com/rime/home/wiki")!
   static let updateNotificationIdentifier = "SquirrelUpdateNotification"
   static let notificationIdentifier = "SquirrelNotification"
-  static let enableAutoUpdate = false
 
   let rimeAPI: RimeApi_stdbool = rime_get_api_stdbool().pointee
   var config: SquirrelConfig?
@@ -22,9 +21,7 @@ final class SquirrelApplicationDelegate: NSObject, NSApplicationDelegate, SPUSta
   var enableNotifications = false
   var showStatusIcon: Bool = true
   var statusItem: NSStatusItem?
-  lazy var updateController: SPUStandardUpdaterController? = Self.enableAutoUpdate
-    ? SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
-    : nil
+  let updateController = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
   var supportsGentleScheduledUpdateReminders: Bool {
     true
   }
@@ -51,6 +48,10 @@ final class SquirrelApplicationDelegate: NSObject, NSApplicationDelegate, SPUSta
   }
 
   func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void) {
+    if response.notification.request.identifier == Self.updateNotificationIdentifier && response.actionIdentifier == UNNotificationDefaultActionIdentifier {
+      updateController.updater.checkForUpdates()
+    }
+
     completionHandler()
   }
 
@@ -98,11 +99,11 @@ final class SquirrelApplicationDelegate: NSObject, NSApplicationDelegate, SPUSta
   }
 
   func checkForUpdates() {
-    if Self.enableAutoUpdate, let updater = updateController?.updater, updater.canCheckForUpdates {
+    if updateController.updater.canCheckForUpdates {
       print("Checking for updates")
-      updater.checkForUpdates()
+      updateController.updater.checkForUpdates()
     } else {
-      print("Auto-update is disabled in this custom Squirrel build")
+      print("Cannot check for updates")
     }
   }
 

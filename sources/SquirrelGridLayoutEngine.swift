@@ -2,8 +2,6 @@
 //  SquirrelGridLayoutEngine.swift
 //  Squirrel
 //
-//  Created by Leo Liu on 5/9/24.
-//
 
 import AppKit
 
@@ -34,21 +32,20 @@ enum SquirrelGridLayoutEngine {
     }
   }
 
-  static func slotIndex(for keyChar: String, selectLabels: [String], maxSlots: Int) -> Int? {
+  // The digit key librime's selector maps to a slot when no select keys are configured: 1-9, then 0.
+  static func digitKey(forSlot slot: Int) -> String? {
+    slot == 9 ? "0" : (0..<9 ~= slot ? "\(slot + 1)" : nil)
+  }
+
+  // Maps a typed character to a slot of the active row the way librime's selector does:
+  // by position in "menu/alternative_select_keys" when the schema sets them, by digit otherwise.
+  // Slots beyond the configured select keys take the digit that labelString(for:selectLabels:) shows.
+  // Display labels ("menu/alternative_select_labels") never act as keys.
+  static func slotIndex(for keyChar: String, selectKeys: String, maxSlots: Int) -> Int? {
     guard maxSlots > 0, keyChar.count == 1 else { return nil }
-    let labels = explicitLabels(from: selectLabels)
+    let keys = selectKeys.map { String($0) }
     for slot in 0..<maxSlots {
-      let keyForSlot: String?
-      if slot < labels.count {
-        let lbl = labels[slot]
-        if lbl.count == 1, let scalar = lbl.unicodeScalars.first, scalar.isASCII {
-          keyForSlot = lbl
-        } else {
-          keyForSlot = slot == 9 ? "0" : (slot < 9 ? "\(slot + 1)" : nil)
-        }
-      } else {
-        keyForSlot = slot == 9 ? "0" : (slot < 9 ? "\(slot + 1)" : nil)
-      }
+      let keyForSlot = slot < keys.count ? keys[slot] : digitKey(forSlot: slot)
       if keyForSlot == keyChar {
         return slot
       }
@@ -322,8 +319,14 @@ extension SquirrelGridLayoutEngine {
     }
 
     // Uniform row height and visible row formatting.
-    let sampleTextHeight = ceil(("中A" as NSString).size(withAttributes: theme.attrs).height)
-    let rowHeight = max(sampleTextHeight, ceil(theme.font.ascender - theme.font.descender)) + input.cellPadY * 2
+    // A row has to fit the candidate, label and comment fonts, whichever is tallest.
+    let sampleTextHeight = [theme.attrs, theme.labelAttrs, theme.commentAttrs]
+      .map { ceil(("中A" as NSString).size(withAttributes: $0).height) }
+      .max() ?? 0
+    let fontHeight = [theme.font, theme.labelFont, theme.commentFont]
+      .map { ceil($0.ascender - $0.descender) }
+      .max() ?? 0
+    let rowHeight = max(sampleTextHeight, fontHeight) + input.cellPadY * 2
     let gridStartX = input.outerPadX + input.rowBorderInsetX
     let gridStartY = contentY + input.rowBorderInsetY
 
@@ -485,11 +488,21 @@ extension SquirrelGridLayoutEngine {
         height: layout.preeditRect.height
       )
       if textHitRect.contains(localPoint) {
-        let ratio = max(0, min(1, (localPoint.x - textHitRect.minX) / max(1, textHitRect.width)))
-        let charIdx = Int(round(ratio * CGFloat(preeditAttr.length)))
+        let charIdx = preeditCharacterIndex(atX: localPoint.x - textHitRect.minX, in: preeditAttr, visibleWidth: layout.preeditTextWidth)
         return .preedit(characterIndex: charIdx)
       }
     }
     return .none
+  }
+
+  // The UTF-16 index of the character boundary nearest to xInText, measured on the laid out text
+  // rather than by proportion, so that mixed-width preedits hit the right character. A preedit
+  // wider than the panel is truncated at its head: what is visible then ends at the right edge.
+  static func preeditCharacterIndex(atX xInText: CGFloat, in preedit: NSAttributedString, visibleWidth: CGFloat) -> Int {
+    let line = CTLineCreateWithAttributedString(preedit as CFAttributedString)
+    let fullWidth = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
+    let xInLine = fullWidth > visibleWidth ? xInText + (fullWidth - visibleWidth) : xInText
+    let index = CTLineGetStringIndexForPosition(line, CGPoint(x: xInLine, y: 0))
+    return index == kCFNotFound ? preedit.length : max(0, min(preedit.length, index))
   }
 }
