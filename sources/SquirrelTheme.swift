@@ -351,24 +351,31 @@ private extension SquirrelTheme {
   }
 
   func blendColor(foregroundColor: NSColor, backgroundColor: NSColor?) -> NSColor {
-    NSColor(name: nil) { appearance in
-      var resolved = foregroundColor
-      appearance.performAsCurrentDrawingAppearance {
-        guard let fgColor = foregroundColor.usingColorSpace(.sRGB),
-              let bgColor = (backgroundColor ?? NSColor.gray).usingColorSpace(.sRGB) else {
-          return
-        }
-        func blend(foreground: CGFloat, background: CGFloat) -> CGFloat {
-          (foreground * 2 + background) / 3
-        }
-        resolved = NSColor(
-          srgbRed: blend(foreground: fgColor.redComponent, background: bgColor.redComponent),
-          green: blend(foreground: fgColor.greenComponent, background: bgColor.greenComponent),
-          blue: blend(foreground: fgColor.blueComponent, background: bgColor.blueComponent),
-          alpha: blend(foreground: fgColor.alphaComponent, background: bgColor.alphaComponent)
-        )
-      }
-      return resolved
+    let backgroundColor = backgroundColor ?? NSColor.gray
+    if foregroundColor.type == .componentBased && backgroundColor.type == .componentBased {
+      return Self.blendComponents(foregroundColor: foregroundColor, backgroundColor: backgroundColor) ?? foregroundColor
     }
+    // System colors such as 'accent' depend on the appearance, so blend them when they are drawn.
+    return NSColor(name: nil) { appearance in
+      var blended: NSColor?
+      appearance.performAsCurrentDrawingAppearance {
+        blended = SquirrelTheme.blendComponents(foregroundColor: foregroundColor, backgroundColor: backgroundColor)
+      }
+      return blended ?? foregroundColor
+    }
+  }
+
+  static func blendComponents(foregroundColor: NSColor, backgroundColor: NSColor) -> NSColor? {
+    guard let foregroundColor = foregroundColor.usingColorSpace(NSColorSpace.deviceRGB),
+          let backgroundColor = backgroundColor.usingColorSpace(NSColorSpace.deviceRGB) else {
+      return nil
+    }
+    func blend(foreground: CGFloat, background: CGFloat) -> CGFloat {
+      return (foreground * 2 + background) / 3
+    }
+    return NSColor(deviceRed: blend(foreground: foregroundColor.redComponent, background: backgroundColor.redComponent),
+                   green: blend(foreground: foregroundColor.greenComponent, background: backgroundColor.greenComponent),
+                   blue: blend(foreground: foregroundColor.blueComponent, background: backgroundColor.blueComponent),
+                   alpha: blend(foreground: foregroundColor.alphaComponent, background: backgroundColor.alphaComponent))
   }
 }
