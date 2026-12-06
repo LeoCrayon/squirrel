@@ -559,6 +559,24 @@ extension SquirrelInputController {
     let caretPos = String.Index(preedit.utf8.index(preedit.utf8.startIndex, offsetBy: Int(ctx.composition.cursor_pos)), within: preedit) ?? preedit.startIndex
     showInlineCandidate(ctx: ctx, preedit: preedit, start: start, end: end, caretPos: caretPos)
   }
+
+  // Where the panel should appear, following the host window if it was dragged mid-composition.
+  func currentInputPosition(for client: IMKTextInput, hasActiveComposition: Bool) -> NSRect {
+    var rawAttr0 = NSRect()
+    client.attributes(forCharacterIndex: 0, lineHeightRectangle: &rawAttr0)
+    let bundleID = client.bundleIdentifier() ?? ""
+    return inputPositionTracker.resolve(
+      rawAttr0: rawAttr0,
+      bundleID: bundleID,
+      hasActiveComposition: hasActiveComposition,
+      findWindowAtAttr0: {
+        SquirrelInputPositionTracker.findHostWindow(containingAppKitRect: rawAttr0, bundleID: bundleID)
+      },
+      lookupWindowTopLeft: { windowID in
+        SquirrelInputPositionTracker.windowQuartzTopLeft(windowID: windowID)
+      }
+    )
+  }
 }
 
 private extension SquirrelInputController {
@@ -652,24 +670,6 @@ private extension SquirrelInputController {
     let attrs = mark(forStyle: kTSMHiliteSelectedRawText, at: remainingRange)! as! [NSAttributedString.Key: Any]
     attrString.setAttributes(attrs, range: remainingRange)
     client.setMarkedText(attrString, selectionRange: NSRange(location: caretPos, length: 0), replacementRange: .empty)
-  }
-
-  // Where the panel should appear, following the host window if it was dragged mid-composition.
-  func currentInputPosition(for client: IMKTextInput, hasActiveComposition: Bool) -> NSRect {
-    var rawAttr0 = NSRect()
-    client.attributes(forCharacterIndex: 0, lineHeightRectangle: &rawAttr0)
-    let bundleID = client.bundleIdentifier() ?? ""
-    return inputPositionTracker.resolve(
-      rawAttr0: rawAttr0,
-      bundleID: bundleID,
-      hasActiveComposition: hasActiveComposition,
-      findWindowAtAttr0: {
-        SquirrelInputPositionTracker.findHostWindow(containingAppKitRect: rawAttr0, bundleID: bundleID)
-      },
-      lookupWindowTopLeft: { windowID in
-        SquirrelInputPositionTracker.windowQuartzTopLeft(windowID: windowID)
-      }
-    )
   }
 
   // swiftlint:disable:next function_parameter_count
