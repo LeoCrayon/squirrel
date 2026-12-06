@@ -83,7 +83,7 @@
 		B3216E5C2BF438F800E292D2 /* rime.pdf in Resources */ = {isa = PBXBuildFile; fileRef = B3216E5B2BF438F800E292D2 /* rime.pdf */; };
 		B35D2FE82BF00839009D156B /* BridgingFunctions.swift in Sources */ = {isa = PBXBuildFile; fileRef = B35D2FE72BF00839009D156B /* BridgingFunctions.swift */; };
 		A10000000000000000000011 /* SquirrelHelpers.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000001 /* SquirrelHelpers.swift */; };
-		A10000000000000000000012 /* SquirrelColorParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000002 /* SquirrelColorParser.swift */; };
+		A10000000000000000000012 /* SquirrelConfigReading.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000002 /* SquirrelConfigReading.swift */; };
 		A10000000000000000000013 /* SquirrelGridModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000003 /* SquirrelGridModels.swift */; };
 		A10000000000000000000014 /* SquirrelGridLayoutEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000004 /* SquirrelGridLayoutEngine.swift */; };
 		A10000000000000000000015 /* SquirrelGridState.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000005 /* SquirrelGridState.swift */; };
@@ -91,7 +91,7 @@
 		A10000000000000000000017 /* SquirrelPanel+Grid.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000007 /* SquirrelPanel+Grid.swift */; };
 		A10000000000000000000018 /* SquirrelInputController+Grid.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000008 /* SquirrelInputController+Grid.swift */; };
 		A10000000000000000000021 /* SquirrelHelpers.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000001 /* SquirrelHelpers.swift */; };
-		A10000000000000000000022 /* SquirrelColorParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000002 /* SquirrelColorParser.swift */; };
+		A10000000000000000000022 /* SquirrelConfigReading.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000002 /* SquirrelConfigReading.swift */; };
 		A10000000000000000000023 /* SquirrelTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = B39771262BED9B250093A49B /* SquirrelTheme.swift */; };
 		A10000000000000000000024 /* ReservedProperty.swift in Sources */ = {isa = PBXBuildFile; fileRef = B3A001012F260100009D156B /* ReservedProperty.swift */; };
 		A10000000000000000000025 /* SquirrelGridModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000003 /* SquirrelGridModels.swift */; };
@@ -319,7 +319,7 @@
 		B32B80772BE7FAA200FCF3BC /* Squirrel.entitlements */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.plist.entitlements; name = Squirrel.entitlements; path = resources/Squirrel.entitlements; sourceTree = "<group>"; };
 		B35D2FE72BF00839009D156B /* BridgingFunctions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = BridgingFunctions.swift; path = sources/BridgingFunctions.swift; sourceTree = "<group>"; };
 		A10000000000000000000001 /* SquirrelHelpers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SquirrelHelpers.swift; path = sources/SquirrelHelpers.swift; sourceTree = "<group>"; };
-		A10000000000000000000002 /* SquirrelColorParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SquirrelColorParser.swift; path = sources/SquirrelColorParser.swift; sourceTree = "<group>"; };
+		A10000000000000000000002 /* SquirrelConfigReading.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SquirrelConfigReading.swift; path = sources/SquirrelConfigReading.swift; sourceTree = "<group>"; };
 		A10000000000000000000003 /* SquirrelGridModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SquirrelGridModels.swift; path = sources/SquirrelGridModels.swift; sourceTree = "<group>"; };
 		A10000000000000000000004 /* SquirrelGridLayoutEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SquirrelGridLayoutEngine.swift; path = sources/SquirrelGridLayoutEngine.swift; sourceTree = "<group>"; };
 		A10000000000000000000005 /* SquirrelGridState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SquirrelGridState.swift; path = sources/SquirrelGridState.swift; sourceTree = "<group>"; };
@@ -385,7 +385,7 @@
 				B39771242BED899F0093A49B /* SquirrelConfig.swift */,
 				B35D2FE72BF00839009D156B /* BridgingFunctions.swift */,
 				A10000000000000000000001 /* SquirrelHelpers.swift */,
-				A10000000000000000000002 /* SquirrelColorParser.swift */,
+				A10000000000000000000002 /* SquirrelConfigReading.swift */,
 				A10000000000000000000003 /* SquirrelGridModels.swift */,
 				A10000000000000000000004 /* SquirrelGridLayoutEngine.swift */,
 				A10000000000000000000005 /* SquirrelGridState.swift */,
@@ -702,7 +702,7 @@
 				B39771272BED9B250093A49B /* SquirrelTheme.swift in Sources */,
 				B35D2FE82BF00839009D156B /* BridgingFunctions.swift in Sources */,
 				A10000000000000000000011 /* SquirrelHelpers.swift in Sources */,
-				A10000000000000000000012 /* SquirrelColorParser.swift in Sources */,
+				A10000000000000000000012 /* SquirrelConfigReading.swift in Sources */,
 				A10000000000000000000013 /* SquirrelGridModels.swift in Sources */,
 				A10000000000000000000014 /* SquirrelGridLayoutEngine.swift in Sources */,
 				A10000000000000000000015 /* SquirrelGridState.swift in Sources */,
@@ -718,7 +718,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A10000000000000000000021 /* SquirrelHelpers.swift in Sources */,
-				A10000000000000000000022 /* SquirrelColorParser.swift in Sources */,
+				A10000000000000000000022 /* SquirrelConfigReading.swift in Sources */,
 				A10000000000000000000023 /* SquirrelTheme.swift in Sources */,
 				A10000000000000000000024 /* ReservedProperty.swift in Sources */,
 				A10000000000000000000025 /* SquirrelGridModels.swift in Sources */,
