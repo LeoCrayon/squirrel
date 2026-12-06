@@ -169,6 +169,20 @@ final class SquirrelGridLayoutEngineTests: XCTestCase {
       XCTFail("Expected preedit hit inside text bounds")
     }
 
+    // The hit maps to the nearest character boundary of the laid out text
+    let shortAttr = shortLayout.preeditAttributedString ?? NSAttributedString()
+    XCTAssertEqual(SquirrelGridLayoutEngine.preeditCharacterIndex(atX: 0, in: shortAttr, visibleWidth: shortLayout.preeditTextWidth), 0)
+    XCTAssertEqual(
+      SquirrelGridLayoutEngine.preeditCharacterIndex(atX: shortLayout.preeditTextWidth, in: shortAttr, visibleWidth: shortLayout.preeditTextWidth),
+      shortAttr.length
+    )
+    // Head-truncated preedit: the right edge is still the end of the text
+    let longAttr = layout.preeditAttributedString ?? NSAttributedString()
+    XCTAssertEqual(
+      SquirrelGridLayoutEngine.preeditCharacterIndex(atX: layout.preeditTextWidth, in: longAttr, visibleWidth: layout.preeditTextWidth),
+      longAttr.length
+    )
+
     // Hit empty space to the right of short preedit
     let emptyRight = NSPoint(x: origin.x + shortLayout.preeditRect.minX + shortLayout.preeditTextWidth + 30, y: origin.y + shortLayout.preeditRect.midY)
     XCTAssertEqual(SquirrelGridLayoutEngine.hitTest(point: emptyRight, contentOrigin: origin, layout: shortLayout), .none)

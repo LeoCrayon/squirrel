@@ -87,6 +87,9 @@ extension SquirrelPanel {
     hasShadow = true
   }
 
+  // The slot whose label ("8") is used when measuring reference cell widths.
+  static let gridReferenceLabelSlot = 7
+
   struct GridMetrics {
     let maxRowWidth: CGFloat
     let outerPadX: CGFloat
@@ -123,7 +126,7 @@ extension SquirrelPanel {
     )
     let singleCharSample = SquirrelGridLayoutEngine.formatCell(
       candidate: SquirrelGridCandidate(globalIndex: -1, text: "啊", comment: ""),
-      slot: 7,
+      slot: Self.gridReferenceLabelSlot,
       showLabel: true,
       isHighlighted: false,
       context: formatContext
@@ -131,7 +134,7 @@ extension SquirrelPanel {
     let singleCharRefW = ceil(singleCharSample.size().width) + cellPadX * 2
     let twoCharSample = SquirrelGridLayoutEngine.formatCell(
       candidate: SquirrelGridCandidate(globalIndex: -1, text: "设定", comment: ""),
-      slot: 7,
+      slot: Self.gridReferenceLabelSlot,
       showLabel: true,
       isHighlighted: false,
       context: formatContext
@@ -180,22 +183,30 @@ extension SquirrelPanel {
       unitRefWidth: metrics.unitRefWidth,
       colGap: metrics.colGap
     )
-    return SquirrelGridLayoutEngine.packRows(candidates: state.candidates, config: packConfig) { cand, slot in
-      let sampleAttr = SquirrelGridLayoutEngine.formatCell(
+    // packRows() asks for the same cell more than once, and measuring text is the expensive part.
+    struct WidthKey: Hashable {
+      let globalIndex: Int
+      let slot: Int
+    }
+    var textWidths = [WidthKey: CGFloat]()
+    func textWidth(of cand: SquirrelGridCandidate, slot: Int) -> CGFloat {
+      let key = WidthKey(globalIndex: cand.globalIndex, slot: slot)
+      if let width = textWidths[key] {
+        return width
+      }
+      let width = SquirrelGridLayoutEngine.formatCell(
         candidate: cand,
         slot: slot,
         showLabel: true,
         isHighlighted: false,
         context: formatContext
-      )
-      let wideAttr = SquirrelGridLayoutEngine.formatCell(
-        candidate: cand,
-        slot: 7,
-        showLabel: true,
-        isHighlighted: false,
-        context: formatContext
-      )
-      return ceil(max(sampleAttr.size().width, wideAttr.size().width)) + metrics.cellPadX * 2
+      ).size().width
+      textWidths[key] = width
+      return width
+    }
+    return SquirrelGridLayoutEngine.packRows(candidates: state.candidates, config: packConfig) { cand, slot in
+      // Also measure with the reference label, so that a cell is never narrower than in its sample slot.
+      ceil(max(textWidth(of: cand, slot: slot), textWidth(of: cand, slot: Self.gridReferenceLabelSlot))) + metrics.cellPadX * 2
     }
   }
 
