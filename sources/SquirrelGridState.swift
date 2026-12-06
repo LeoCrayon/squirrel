@@ -16,8 +16,8 @@ enum SquirrelGridKeyEvent: Equatable {
   case pageUp
   case equal
   case minus
-  case space
   case printable(String)
+  case keypadDigit(Int)
   case other
 }
 
@@ -32,6 +32,27 @@ enum SquirrelGridKeyResult: Equatable {
   case collapse
 }
 
+// What interpretKey needs to know about the key press, the active schema and the grid settings.
+struct SquirrelGridKeyContext {
+  var eventModifiers: NSEvent.ModifierFlags = []
+  var isCaretInsidePreedit = false
+  // "_chord_typing" is on: printable keys are chord keys and belong to librime.
+  var isChordTyping = false
+  // "speller/alphabet" of the active schema.
+  var spellerAlphabet = ""
+  // "menu/alternative_select_keys" of the active schema; empty when 1-9 and 0 select candidates.
+  var selectKeys = ""
+  var maxColumns = 1
+  var visibleRows = 1
+  var pagingMode: SquirrelTheme.GridPagingMode = .row
+
+  // Keys the schema spells with must reach librime untouched, even when they look like select
+  // or paging keys: bopomofo, for example, spells with digits and "-".
+  func isSchemaKey(_ keyChar: String) -> Bool {
+    isChordTyping || (!keyChar.isEmpty && spellerAlphabet.contains(keyChar))
+  }
+}
+
 struct SquirrelGridState {
   var isExpanded = false
   var activeRow = 0
@@ -44,6 +65,9 @@ struct SquirrelGridState {
   var candidates: [SquirrelGridCandidate] = []
   var hasMore = false
   var selectLabels: [String] = []
+  var selectKeys = ""
+  // Schema-scoped, so it survives reset().
+  var spellerAlphabet = ""
   var rimePageSize = 5
   var packedRows: SquirrelGridPackedRows?
   var currentLayout: SquirrelGridLayout?
@@ -66,6 +90,12 @@ struct SquirrelGridState {
     panelSelRange = .empty
     panelCaretPos = 0
     compositionID &+= 1
+  }
+
+  // Forgets the composition entirely, so that the next candidates start a fresh grid.
+  mutating func endComposition() {
+    reset()
+    compositionKey = ""
   }
 
   mutating func invalidateCandidates(preservingExpanded: Bool) {
@@ -234,18 +264,12 @@ struct SquirrelGridState {
     return false
   }
 
-  // swiftlint:disable:next function_parameter_count cyclomatic_complexity
-  func interpretKey(
-    _ key: SquirrelGridKeyEvent,
-    eventModifiers: NSEvent.ModifierFlags,
-    isCaretInsidePreedit: Bool,
-    isChordTyping: Bool,
-    maxColumns: Int,
-    visibleRows: Int,
-    pagingMode: SquirrelTheme.GridPagingMode = .row
-  ) -> SquirrelGridKeyResult {
+  // Decides what a key press does to the grid. Anything that is not a grid action is passed
+  // through, so that librime keeps handling the key according to the schema.
+  // swiftlint:disable:next cyclomatic_complexity
+  func interpretKey(_ key: SquirrelGridKeyEvent, context: SquirrelGridKeyContext) -> SquirrelGridKeyResult {
     guard !candidates.isEmpty else { return .passThrough }
-    guard eventModifiers.intersection([.command, .option, .control, .shift]).isEmpty else {
+    guard context.eventModifiers.intersection([.command, .option, .control, .shift]).isEmpty else {
       return .passThrough
     }
     let rows = currentLayout?.allRows ?? packedRows?.allRows ?? []
@@ -265,13 +289,16 @@ struct SquirrelGridState {
       if !isExpanded {
         return canExpand() ? .expandAndMove(targetRowDelta: 1) : .consumedNoChange
       }
-      return .moveVertical(rowDelta: max(1, visibleRows))
+      return .moveVertical(rowDelta: max(1, context.visibleRows))
 
     case .equal:
+      if context.isSchemaKey("=") {
+        return .passThrough
+      }
       if !isExpanded {
         return canExpand() ? .expandAndMove(targetRowDelta: 1) : .consumedNoChange
       }
-      let step = pagingMode == .page ? max(1, visibleRows) : 1
+      let step = context.pagingMode == .page ? max(1, context.visibleRows) : 1
       return .moveVertical(rowDelta: step)
 
     case .up:
@@ -280,15 +307,17 @@ struct SquirrelGridState {
 
     case .pageUp:
       guard isExpanded else { return .consumedNoChange }
-      return clampedRow == 0 ? .collapse : .moveVertical(rowDelta: -max(1, visibleRows))
+      return clampedRow == 0 ? .collapse : .moveVertical(rowDelta: -max(1, context.visibleRows))
 
     case .minus:
-      guard isExpanded else { return .consumedNoChange }
-      let step = pagingMode == .page ? max(1, visibleRows) : 1
+      // Like librime's default binding (minus pages up only "when: paging"), "-" is a grid key
+      // only once the grid is expanded; before that it stays a punctuation or spelling key.
+      guard isExpanded, !context.isSchemaKey("-") else { return .passThrough }
+      let step = context.pagingMode == .page ? max(1, context.visibleRows) : 1
       return clampedRow == 0 ? .collapse : .moveVertical(rowDelta: -step)
 
     case .right:
-      if !isExpanded && clampedCell == 0 && isCaretInsidePreedit {
+      if !isExpanded && clampedCell == 0 && context.isCaretInsidePreedit {
         return .passThrough
       }
       return .moveRight
@@ -302,28 +331,29 @@ struct SquirrelGridState {
       }
       return .moveLeft
 
-    case .space:
-      if isChordTyping {
+    case .printable(let keyChar):
+      if context.isSchemaKey(keyChar) {
         return .passThrough
       }
-      if !activeCells.isEmpty {
-        return .selectCandidate(globalIndex: activeCells[clampedCell].globalIndex)
+      guard let slot = SquirrelGridLayoutEngine.slotIndex(for: keyChar, selectKeys: context.selectKeys, maxSlots: context.maxColumns) else {
+        return .passThrough
       }
-      return .passThrough
+      return selectResult(forSlot: slot, in: activeCells)
 
-    case .printable(let keyChar):
-      if let slot = SquirrelGridLayoutEngine.slotIndex(for: keyChar, selectLabels: selectLabels, maxSlots: maxColumns) {
-        if slot < activeCells.count {
-          return .selectCandidate(globalIndex: activeCells[slot].globalIndex)
-        }
-        if slot < maxColumns {
-          return .consumedNoChange
-        }
-      }
-      return .passThrough
+    case .keypadDigit(let digit):
+      // librime's selector takes keypad digits as 1-9 and 0 whatever the select keys are.
+      let slot = (digit + 9) % 10
+      guard slot < context.maxColumns else { return .passThrough }
+      return selectResult(forSlot: slot, in: activeCells)
 
     case .other:
       return .passThrough
     }
+  }
+
+  // A select key for a slot the active row does not fill is swallowed; librime would otherwise
+  // resolve it against its own page, which does not match the labels the grid shows.
+  private func selectResult(forSlot slot: Int, in cells: [SquirrelGridCell]) -> SquirrelGridKeyResult {
+    slot < cells.count ? .selectCandidate(globalIndex: cells[slot].globalIndex) : .consumedNoChange
   }
 }

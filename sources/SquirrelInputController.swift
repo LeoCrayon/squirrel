@@ -113,7 +113,7 @@ final class SquirrelInputController: IMKInputController {
                                                            caps: modifiers.contains(.capsLock))
         if rimeKeycode != 0 {
           let rimeModifiers = SquirrelKeycode.osxModifiersToRime(modifiers: modifiers)
-          if handleGridKey(rimeKeycode, modifiers: rimeModifiers, eventModifiers: modifiers) {
+          if handleGridKey(rimeKeycode, eventModifiers: modifiers) {
             handled = true
             break
           }
@@ -231,15 +231,13 @@ final class SquirrelInputController: IMKInputController {
   }
 
   override func hidePalettes() {
-    gridState.reset()
-    gridState.compositionKey = ""
+    gridState.endComposition()
     NSApp.squirrelAppDelegate.panel?.hide()
     super.hidePalettes()
   }
 
   override func commitComposition(_ sender: Any!) {
-    gridState.reset()
-    gridState.compositionKey = ""
+    gridState.endComposition()
     self.client ?= sender as? IMKTextInput
     if session != 0 {
       if let input = rimeAPI.get_input(session) {
@@ -468,6 +466,7 @@ extension SquirrelInputController {
       if let schema_id = status.schema_id, schemaId == "" || schemaId != String(cString: schema_id) {
         schemaId = String(cString: schema_id)
         NSApp.squirrelAppDelegate.loadSettings(for: schemaId)
+        loadGridSchemaKeys()
         if let panel = NSApp.squirrelAppDelegate.panel {
           inlinePreedit = (panel.inlinePreedit && !rimeAPI.get_option(session, "no_inline")) || rimeAPI.get_option(session, "inline")
           inlineCandidate = panel.inlineCandidate && !rimeAPI.get_option(session, "no_inline")
@@ -573,16 +572,13 @@ extension SquirrelInputController {
           labels: labels
         )
       } else {
-        gridState.reset()
-        gridState.compositionKey = ""
+        gridState.endComposition()
         showPanel(preedit: inlinePreedit ? "" : preedit, selRange: selRange, caretPos: caretPos.utf16Offset(in: preedit),
                   candidates: candidates, comments: comments, labels: labels, highlighted: Int(ctx.menu.highlighted_candidate_index),
                   page: page, lastPage: lastPage)
       }
       _ = rimeAPI.free_context(&ctx)
     } else {
-      gridState.reset()
-      gridState.compositionKey = ""
       hidePalettes()
     }
   }

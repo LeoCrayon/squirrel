@@ -79,22 +79,26 @@ final class SquirrelGridLayoutEngineTests: XCTestCase {
     // Default digits 1..9, 0
     XCTAssertEqual(SquirrelGridLayoutEngine.labelString(for: 0, selectLabels: []), "1")
     XCTAssertEqual(SquirrelGridLayoutEngine.labelString(for: 9, selectLabels: []), "0")
-    XCTAssertEqual(SquirrelGridLayoutEngine.slotIndex(for: "1", selectLabels: [], maxSlots: 10), 0)
-    XCTAssertEqual(SquirrelGridLayoutEngine.slotIndex(for: "0", selectLabels: [], maxSlots: 10), 9)
+    XCTAssertEqual(SquirrelGridLayoutEngine.slotIndex(for: "1", selectKeys: "", maxSlots: 10), 0)
+    XCTAssertEqual(SquirrelGridLayoutEngine.slotIndex(for: "0", selectKeys: "", maxSlots: 10), 9)
+    XCTAssertNil(SquirrelGridLayoutEngine.slotIndex(for: "0", selectKeys: "", maxSlots: 9))
+    XCTAssertNil(SquirrelGridLayoutEngine.slotIndex(for: "1", selectKeys: "", maxSlots: 0))
 
-    // 5 custom labels with 9 columns: slot 5 displays "6" and "6" selects slot 5
+    // 5 select keys with 9 columns: slot 5 displays "6" and "6" selects slot 5
     let fiveLabels = ["1", "2", "3", "4", "5"]
     XCTAssertEqual(SquirrelGridLayoutEngine.labelString(for: 5, selectLabels: fiveLabels), "6")
-    XCTAssertEqual(SquirrelGridLayoutEngine.slotIndex(for: "6", selectLabels: fiveLabels, maxSlots: 9), 5)
+    XCTAssertEqual(SquirrelGridLayoutEngine.slotIndex(for: "6", selectKeys: "12345", maxSlots: 9), 5)
 
-    // Custom ASCII letters
-    let letterLabels = ["a", "s", "d", "f", "g"]
-    XCTAssertEqual(SquirrelGridLayoutEngine.slotIndex(for: "d", selectLabels: letterLabels, maxSlots: 5), 2)
+    // alternative_select_keys select by position; overflow slots fall back to their digit
+    XCTAssertEqual(SquirrelGridLayoutEngine.slotIndex(for: "d", selectKeys: "asdfg", maxSlots: 5), 2)
+    XCTAssertNil(SquirrelGridLayoutEngine.slotIndex(for: "3", selectKeys: "asdfg", maxSlots: 5))
+    XCTAssertEqual(SquirrelGridLayoutEngine.slotIndex(for: "6", selectKeys: "asdfg", maxSlots: 9), 5)
 
-    // Non-ASCII alternative_select_labels fall back to numeric keys 1..5
+    // Display-only labels never become keys: the digits still select
     let circleLabels = ["①", "②", "③", "④", "⑤"]
     XCTAssertEqual(SquirrelGridLayoutEngine.labelString(for: 0, selectLabels: circleLabels), "①")
-    XCTAssertEqual(SquirrelGridLayoutEngine.slotIndex(for: "2", selectLabels: circleLabels, maxSlots: 5), 1)
+    XCTAssertEqual(SquirrelGridLayoutEngine.slotIndex(for: "2", selectKeys: "", maxSlots: 5), 1)
+    XCTAssertNil(SquirrelGridLayoutEngine.slotIndex(for: "①", selectKeys: "", maxSlots: 5))
   }
 
   func testPreeditClampingAndHitTest() {

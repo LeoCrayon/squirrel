@@ -70,27 +70,87 @@ final class SquirrelGridStateTests: XCTestCase {
     state.activeRow = 0
     state.activeCellIndex = 0
 
-    let inside = state.interpretKey(.right, eventModifiers: [], isCaretInsidePreedit: true, isChordTyping: false, maxColumns: 5, visibleRows: 5)
+    let inside = state.interpretKey(.right, context: SquirrelGridKeyContext(isCaretInsidePreedit: true, maxColumns: 5, visibleRows: 5))
     XCTAssertEqual(inside, .passThrough)
 
-    let atEnd = state.interpretKey(.right, eventModifiers: [], isCaretInsidePreedit: false, isChordTyping: false, maxColumns: 5, visibleRows: 5)
+    let atEnd = state.interpretKey(.right, context: SquirrelGridKeyContext(maxColumns: 5, visibleRows: 5))
     XCTAssertEqual(atEnd, .moveRight)
   }
 
-  func testInterpretKeySpacePassesThroughDuringChordTyping() {
+  private func makeCollapsedState(cellCount: Int = 3) -> SquirrelGridState {
     var state = SquirrelGridState()
-    let rows = makeRows([3])
+    let rows = makeRows([cellCount])
     state.candidates = rows[0].cells.map { SquirrelGridCandidate(globalIndex: $0.globalIndex, text: $0.text, comment: "") }
     state.packedRows = makePacked(rows, isExpanded: false)
+    return state
+  }
 
+  func testInterpretKeySelectsByDigitAndSwallowsEmptySlots() {
+    let state = makeCollapsedState()
+    let context = SquirrelGridKeyContext(maxColumns: 5, visibleRows: 5)
+
+    XCTAssertEqual(state.interpretKey(.printable("2"), context: context), .selectCandidate(globalIndex: 1))
+    XCTAssertEqual(state.interpretKey(.keypadDigit(3), context: context), .selectCandidate(globalIndex: 2))
+    // Slot 4 exists in the grid but the row has only 3 cells.
+    XCTAssertEqual(state.interpretKey(.printable("5"), context: context), .consumedNoChange)
+    // Beyond grid_max_columns: not a grid key at all.
+    XCTAssertEqual(state.interpretKey(.printable("7"), context: context), .passThrough)
+    XCTAssertEqual(state.interpretKey(.keypadDigit(7), context: context), .passThrough)
+    XCTAssertEqual(state.interpretKey(.printable("a"), context: context), .passThrough)
+  }
+
+  func testInterpretKeyUsesAlternativeSelectKeysInsteadOfLabels() {
+    let state = makeCollapsedState()
+    let context = SquirrelGridKeyContext(selectKeys: "asd", maxColumns: 5, visibleRows: 5)
+
+    XCTAssertEqual(state.interpretKey(.printable("s"), context: context), .selectCandidate(globalIndex: 1))
+    // With alternative select keys, the digits of the first slots no longer select.
+    XCTAssertEqual(state.interpretKey(.printable("2"), context: context), .passThrough)
+    // The keypad still does, as in librime's selector.
+    XCTAssertEqual(state.interpretKey(.keypadDigit(2), context: context), .selectCandidate(globalIndex: 1))
+  }
+
+  func testInterpretKeyLeavesSchemaSpellingKeysToRime() {
+    var state = makeCollapsedState()
+    // Bopomofo spells with digits and "-".
+    let bopomofo = SquirrelGridKeyContext(spellerAlphabet: "1qaz2wsxedcrfv5tgbyhnujm8ik,9ol.0p;/- 6347", maxColumns: 5, visibleRows: 5)
+    XCTAssertEqual(state.interpretKey(.printable("2"), context: bopomofo), .passThrough)
+    // Keys outside the alphabet keep working as grid keys.
+    XCTAssertEqual(state.interpretKey(.equal, context: bopomofo), .expandAndMove(targetRowDelta: 1))
+    XCTAssertEqual(state.interpretKey(.down, context: bopomofo), .expandAndMove(targetRowDelta: 1))
     XCTAssertEqual(
-      state.interpretKey(.space, eventModifiers: [], isCaretInsidePreedit: false, isChordTyping: true, maxColumns: 5, visibleRows: 5),
+      state.interpretKey(.equal, context: SquirrelGridKeyContext(spellerAlphabet: "abc=", maxColumns: 5, visibleRows: 5)),
       .passThrough
     )
-    XCTAssertEqual(
-      state.interpretKey(.space, eventModifiers: [], isCaretInsidePreedit: false, isChordTyping: false, maxColumns: 5, visibleRows: 5),
-      .selectCandidate(globalIndex: 0)
-    )
+
+    let rows = makeRows(Array(repeating: 3, count: 4))
+    state.candidates = rows.flatMap(\.cells).map { SquirrelGridCandidate(globalIndex: $0.globalIndex, text: $0.text, comment: "") }
+    state.packedRows = makePacked(rows, isExpanded: true)
+    state.isExpanded = true
+    state.activeRow = 2
+    XCTAssertEqual(state.interpretKey(.minus, context: bopomofo), .passThrough)
+    XCTAssertEqual(state.interpretKey(.minus, context: SquirrelGridKeyContext(maxColumns: 5, visibleRows: 5)), .moveVertical(rowDelta: -1))
+
+    // Chord typing: every printable key is a chord key.
+    let chord = SquirrelGridKeyContext(isChordTyping: true, maxColumns: 5, visibleRows: 5)
+    XCTAssertEqual(state.interpretKey(.printable("1"), context: chord), .passThrough)
+    XCTAssertEqual(state.interpretKey(.equal, context: chord), .passThrough)
+  }
+
+  func testInterpretKeyMinusIsNotAGridKeyUntilExpanded() {
+    let state = makeCollapsedState()
+    let context = SquirrelGridKeyContext(maxColumns: 5, visibleRows: 5)
+    // Collapsed: "-" stays punctuation, matching librime's "when: paging" binding.
+    XCTAssertEqual(state.interpretKey(.minus, context: context), .passThrough)
+    XCTAssertEqual(state.interpretKey(.up, context: context), .consumedNoChange)
+    XCTAssertEqual(state.interpretKey(.other, context: context), .passThrough)
+  }
+
+  func testInterpretKeyPassesThroughModifiedKeys() {
+    let state = makeCollapsedState()
+    let context = SquirrelGridKeyContext(eventModifiers: [.control], maxColumns: 5, visibleRows: 5)
+    XCTAssertEqual(state.interpretKey(.down, context: context), .passThrough)
+    XCTAssertEqual(state.interpretKey(.printable("1"), context: context), .passThrough)
   }
 
   func testPageDownMovesByFullVisibleRowsAndViewportScrollsWithMargins() {
@@ -100,7 +160,7 @@ final class SquirrelGridStateTests: XCTestCase {
     state.packedRows = makePacked(rows, isExpanded: true)
     state.isExpanded = true
 
-    let action = state.interpretKey(.pageDown, eventModifiers: [], isCaretInsidePreedit: false, isChordTyping: false, maxColumns: 4, visibleRows: 5)
+    let action = state.interpretKey(.pageDown, context: SquirrelGridKeyContext(maxColumns: 4, visibleRows: 5))
     XCTAssertEqual(action, .moveVertical(rowDelta: 5))
 
     let moved = state.applyVerticalMove(rowDelta: 5, rows: rows, visibleRows: 5, topMargin: 1, bottomMargin: 1)
@@ -171,7 +231,7 @@ final class SquirrelGridStateTests: XCTestCase {
 
     // Default (.row): '=' when collapsed expands and moves +1 row
     XCTAssertEqual(
-      state.interpretKey(.equal, eventModifiers: [], isCaretInsidePreedit: false, isChordTyping: false, maxColumns: 4, visibleRows: 5),
+      state.interpretKey(.equal, context: SquirrelGridKeyContext(maxColumns: 4, visibleRows: 5)),
       .expandAndMove(targetRowDelta: 1)
     )
 
@@ -181,25 +241,25 @@ final class SquirrelGridStateTests: XCTestCase {
 
     // Default (.row): '=' and '-' step by 1 row, while PageDown/PageUp still page by visibleRows
     XCTAssertEqual(
-      state.interpretKey(.equal, eventModifiers: [], isCaretInsidePreedit: false, isChordTyping: false, maxColumns: 4, visibleRows: 5),
+      state.interpretKey(.equal, context: SquirrelGridKeyContext(maxColumns: 4, visibleRows: 5)),
       .moveVertical(rowDelta: 1)
     )
     XCTAssertEqual(
-      state.interpretKey(.minus, eventModifiers: [], isCaretInsidePreedit: false, isChordTyping: false, maxColumns: 4, visibleRows: 5),
+      state.interpretKey(.minus, context: SquirrelGridKeyContext(maxColumns: 4, visibleRows: 5)),
       .moveVertical(rowDelta: -1)
     )
     XCTAssertEqual(
-      state.interpretKey(.pageDown, eventModifiers: [], isCaretInsidePreedit: false, isChordTyping: false, maxColumns: 4, visibleRows: 5),
+      state.interpretKey(.pageDown, context: SquirrelGridKeyContext(maxColumns: 4, visibleRows: 5)),
       .moveVertical(rowDelta: 5)
     )
     XCTAssertEqual(
-      state.interpretKey(.pageUp, eventModifiers: [], isCaretInsidePreedit: false, isChordTyping: false, maxColumns: 4, visibleRows: 5),
+      state.interpretKey(.pageUp, context: SquirrelGridKeyContext(maxColumns: 4, visibleRows: 5)),
       .moveVertical(rowDelta: -5)
     )
 
     state.activeRow = 0
     XCTAssertEqual(
-      state.interpretKey(.minus, eventModifiers: [], isCaretInsidePreedit: false, isChordTyping: false, maxColumns: 4, visibleRows: 5),
+      state.interpretKey(.minus, context: SquirrelGridKeyContext(maxColumns: 4, visibleRows: 5)),
       .collapse
     )
 
@@ -207,7 +267,7 @@ final class SquirrelGridStateTests: XCTestCase {
     state.isExpanded = false
     state.packedRows = makePacked(rows, isExpanded: false)
     XCTAssertEqual(
-      state.interpretKey(.equal, eventModifiers: [], isCaretInsidePreedit: false, isChordTyping: false, maxColumns: 4, visibleRows: 5, pagingMode: .page),
+      state.interpretKey(.equal, context: SquirrelGridKeyContext(maxColumns: 4, visibleRows: 5, pagingMode: .page)),
       .expandAndMove(targetRowDelta: 1)
     )
 
@@ -215,17 +275,17 @@ final class SquirrelGridStateTests: XCTestCase {
     state.packedRows = makePacked(rows, isExpanded: true)
     state.activeRow = 6
     XCTAssertEqual(
-      state.interpretKey(.equal, eventModifiers: [], isCaretInsidePreedit: false, isChordTyping: false, maxColumns: 4, visibleRows: 5, pagingMode: .page),
+      state.interpretKey(.equal, context: SquirrelGridKeyContext(maxColumns: 4, visibleRows: 5, pagingMode: .page)),
       .moveVertical(rowDelta: 5)
     )
     XCTAssertEqual(
-      state.interpretKey(.minus, eventModifiers: [], isCaretInsidePreedit: false, isChordTyping: false, maxColumns: 4, visibleRows: 5, pagingMode: .page),
+      state.interpretKey(.minus, context: SquirrelGridKeyContext(maxColumns: 4, visibleRows: 5, pagingMode: .page)),
       .moveVertical(rowDelta: -5)
     )
 
     state.activeRow = 0
     XCTAssertEqual(
-      state.interpretKey(.minus, eventModifiers: [], isCaretInsidePreedit: false, isChordTyping: false, maxColumns: 4, visibleRows: 5, pagingMode: .page),
+      state.interpretKey(.minus, context: SquirrelGridKeyContext(maxColumns: 4, visibleRows: 5, pagingMode: .page)),
       .collapse
     )
   }

@@ -12,8 +12,7 @@ extension SquirrelInputController {
     guard session != 0 else { return false }
     let success = rimeAPI.select_candidate(session, globalIndex)
     if success {
-      gridState.reset()
-      gridState.compositionKey = ""
+      gridState.endComposition()
       rimeUpdate()
     }
     return success
@@ -88,6 +87,14 @@ extension SquirrelInputController {
     refreshGridPanelOnly()
   }
 
+  // Remembers which keys the schema spells with, so that handleGridKey leaves them to librime.
+  func loadGridSchemaKeys() {
+    let schema = SquirrelConfig()
+    _ = schema.open(schemaID: schemaId, baseConfig: nil)
+    gridState.spellerAlphabet = schema.getString("speller/alphabet") ?? ""
+    schema.close()
+  }
+
   // swiftlint:disable:next function_parameter_count
   func syncGridFromRimeContext(
     panel: SquirrelPanel,
@@ -117,6 +124,7 @@ extension SquirrelInputController {
 
     gridState.rimePageSize = pageSize
     gridState.selectLabels = labels
+    gridState.selectKeys = ctx.menu.select_keys.map { String(cString: $0) } ?? ""
     gridState.panelPreedit = inlinePreedit ? "" : preedit
     gridState.panelSelRange = selRange
     gridState.panelCaretPos = caretPos
@@ -161,7 +169,7 @@ extension SquirrelInputController {
   }
 
   // swiftlint:disable:next cyclomatic_complexity
-  func handleGridKey(_ rimeKeycode: UInt32, modifiers _: UInt32, eventModifiers: NSEvent.ModifierFlags) -> Bool {
+  func handleGridKey(_ rimeKeycode: UInt32, eventModifiers: NSEvent.ModifierFlags) -> Bool {
     guard let panel = NSApp.squirrelAppDelegate.panel,
           panel.isExpandableGridEnabled,
           !gridState.candidates.isEmpty else {
@@ -174,19 +182,17 @@ extension SquirrelInputController {
     }
 
     let rawLength = rimeAPI.get_input(session).map { strlen($0) } ?? 0
-    let caretInPreedit = rimeAPI.get_caret_pos(session) < rawLength
-    let isChordTyping = rimeAPI.get_option(session, "_chord_typing")
-    let keyEvent = mapGridKeyEvent(rimeKeycode)
-
-    let action = gridState.interpretKey(
-      keyEvent,
+    let context = SquirrelGridKeyContext(
       eventModifiers: eventModifiers,
-      isCaretInsidePreedit: caretInPreedit,
-      isChordTyping: isChordTyping,
+      isCaretInsidePreedit: rimeAPI.get_caret_pos(session) < rawLength,
+      isChordTyping: rimeAPI.get_option(session, "_chord_typing"),
+      spellerAlphabet: gridState.spellerAlphabet,
+      selectKeys: gridState.selectKeys,
       maxColumns: maxCols,
       visibleRows: panel.gridVisibleRowsConfig,
       pagingMode: panel.gridPagingModeConfig
     )
+    let action = gridState.interpretKey(mapGridKeyEvent(rimeKeycode), context: context)
 
     switch action {
     case .passThrough:
@@ -260,7 +266,10 @@ private extension SquirrelInputController {
     case XK_Page_Up: return .pageUp
     case XK_equal: return .equal
     case XK_minus: return .minus
-    case XK_space: return .space
+    // Space confirms the highlighted candidate in librime, and the grid keeps librime's highlight
+    // in sync, so it is never a grid key. Schemas are free to give it another meaning.
+    case XK_space: return .other
+    case XK_KP_0...XK_KP_9: return .keypadDigit(Int(Int32(rimeKeycode) - XK_KP_0))
     default:
       if rimeKeycode >= 0x20 && rimeKeycode <= 0x7e, let scalar = UnicodeScalar(rimeKeycode) {
         return .printable(String(scalar))

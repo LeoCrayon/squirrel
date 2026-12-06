@@ -34,21 +34,20 @@ enum SquirrelGridLayoutEngine {
     }
   }
 
-  static func slotIndex(for keyChar: String, selectLabels: [String], maxSlots: Int) -> Int? {
+  // The digit key librime's selector maps to a slot when no select keys are configured: 1-9, then 0.
+  static func digitKey(forSlot slot: Int) -> String? {
+    slot == 9 ? "0" : (0..<9 ~= slot ? "\(slot + 1)" : nil)
+  }
+
+  // Maps a typed character to a slot of the active row the way librime's selector does:
+  // by position in "menu/alternative_select_keys" when the schema sets them, by digit otherwise.
+  // Slots beyond the configured select keys take the digit that labelString(for:selectLabels:) shows.
+  // Display labels ("menu/alternative_select_labels") never act as keys.
+  static func slotIndex(for keyChar: String, selectKeys: String, maxSlots: Int) -> Int? {
     guard maxSlots > 0, keyChar.count == 1 else { return nil }
-    let labels = explicitLabels(from: selectLabels)
+    let keys = selectKeys.map { String($0) }
     for slot in 0..<maxSlots {
-      let keyForSlot: String?
-      if slot < labels.count {
-        let lbl = labels[slot]
-        if lbl.count == 1, let scalar = lbl.unicodeScalars.first, scalar.isASCII {
-          keyForSlot = lbl
-        } else {
-          keyForSlot = slot == 9 ? "0" : (slot < 9 ? "\(slot + 1)" : nil)
-        }
-      } else {
-        keyForSlot = slot == 9 ? "0" : (slot < 9 ? "\(slot + 1)" : nil)
-      }
+      let keyForSlot = slot < keys.count ? keys[slot] : digitKey(forSlot: slot)
       if keyForSlot == keyChar {
         return slot
       }
