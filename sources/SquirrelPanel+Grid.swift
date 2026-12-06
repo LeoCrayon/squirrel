@@ -23,7 +23,7 @@ extension SquirrelPanel {
     let targetGridWidth: CGFloat
   }
 
-  func gridMetrics(isExpanded: Bool, selectLabels: [String], specialCommentIndices: [ReservedPropertyKey: Set<Int>]) -> GridMetrics {
+  func gridMetrics(isExpanded: Bool, selectLabels: [String]) -> GridMetrics {
     currentScreen()
     let theme = view.currentTheme
     let outerPadX: CGFloat = max(3, theme.borderWidth > 0 ? min(theme.borderWidth + 2, 5) : 4)
@@ -40,7 +40,7 @@ extension SquirrelPanel {
     let formatContext = SquirrelGridLayoutEngine.CellFormatContext(
       selectLabels: selectLabels,
       theme: theme,
-      specialCommentIndices: specialCommentIndices
+      specialCommentIndices: [:]
     )
     let singleCharSample = SquirrelGridLayoutEngine.formatCell(
       candidate: SquirrelGridCandidate(globalIndex: -1, text: "啊", comment: ""),
@@ -84,21 +84,13 @@ extension SquirrelPanel {
     )
   }
 
-  func packGridRows(
-    state: SquirrelGridState,
-    maxColumns: Int,
-    specialCommentIndices: [ReservedPropertyKey: Set<Int>]
-  ) -> SquirrelGridPackedRows {
+  func packGridRows(state: SquirrelGridState, maxColumns: Int) -> SquirrelGridPackedRows {
     let theme = view.currentTheme
-    let metrics = gridMetrics(
-      isExpanded: state.isExpanded,
-      selectLabels: state.selectLabels,
-      specialCommentIndices: specialCommentIndices
-    )
+    let metrics = gridMetrics(isExpanded: state.isExpanded, selectLabels: state.selectLabels)
     let formatContext = SquirrelGridLayoutEngine.CellFormatContext(
       selectLabels: state.selectLabels,
       theme: theme,
-      specialCommentIndices: specialCommentIndices
+      specialCommentIndices: state.commentMarks
     )
     let packConfig = SquirrelGridPackConfig(
       maxColumns: maxColumns,
@@ -128,17 +120,9 @@ extension SquirrelPanel {
     }
   }
 
-  func buildGridLayout(
-    packed: SquirrelGridPackedRows,
-    state: SquirrelGridState,
-    specialCommentIndices: [ReservedPropertyKey: Set<Int>]
-  ) -> SquirrelGridLayout {
+  func buildGridLayout(packed: SquirrelGridPackedRows, state: SquirrelGridState) -> SquirrelGridLayout {
     let theme = view.currentTheme
-    let metrics = gridMetrics(
-      isExpanded: state.isExpanded,
-      selectLabels: state.selectLabels,
-      specialCommentIndices: specialCommentIndices
-    )
+    let metrics = gridMetrics(isExpanded: state.isExpanded, selectLabels: state.selectLabels)
     let input = SquirrelGridLayoutBuildInput(
       compositionID: state.compositionID,
       preedit: state.panelPreedit,
@@ -149,7 +133,7 @@ extension SquirrelPanel {
       viewportTopRow: state.viewportTopRow,
       hoveredGlobalIndex: state.hoveredGlobalIndex,
       hasMore: state.hasMore,
-      specialCommentIndices: specialCommentIndices,
+      specialCommentIndices: state.commentMarks,
       theme: theme,
       maxRowWidth: metrics.maxRowWidth,
       outerPadX: metrics.outerPadX,

@@ -69,6 +69,8 @@ struct SquirrelGridState {
   // Schema-scoped, so it survives reset().
   var spellerAlphabet = ""
   var rimePageSize = 5
+  // Candidates whose comments a plugin marked (see ReservedProperty.swift), by global index.
+  var commentMarks: [ReservedPropertyKey: Set<Int>] = [:]
   var packedRows: SquirrelGridPackedRows?
   var currentLayout: SquirrelGridLayout?
   var panelPreedit = ""
@@ -84,6 +86,7 @@ struct SquirrelGridState {
     hoveredGlobalIndex = nil
     candidates = []
     hasMore = false
+    commentMarks = [:]
     packedRows = nil
     currentLayout = nil
     panelPreedit = ""

@@ -122,6 +122,8 @@ extension SquirrelInputController {
       gridState.invalidateCandidates(preservingExpanded: gridState.isExpanded)
     }
 
+    // Reserved comment marks index into librime's current page, grid cells into the whole list.
+    gridState.commentMarks = specialCommentIndices.mapValues { marks in Set(marks.map { pageStart + $0 }) }
     gridState.rimePageSize = pageSize
     gridState.selectLabels = labels
     gridState.selectKeys = ctx.menu.select_keys.map { String(cString: $0) } ?? ""
@@ -164,7 +166,7 @@ extension SquirrelInputController {
       }
     }
 
-    let layout = panel.buildGridLayout(packed: packed, state: gridState, specialCommentIndices: specialCommentIndices)
+    let layout = panel.buildGridLayout(packed: packed, state: gridState)
     presentGridLayout(layout, panel: panel)
   }
 
@@ -178,7 +180,7 @@ extension SquirrelInputController {
     let maxCols = effectiveGridMaxColumns(panel)
     _ = ensurePackedRows(panel: panel)
     if gridState.currentLayout == nil, let packed = gridState.packedRows {
-      gridState.currentLayout = panel.buildGridLayout(packed: packed, state: gridState, specialCommentIndices: specialCommentIndices)
+      gridState.currentLayout = panel.buildGridLayout(packed: packed, state: gridState)
     }
 
     let rawLength = rimeAPI.get_input(session).map { strlen($0) } ?? 0
@@ -381,7 +383,7 @@ private extension SquirrelInputController {
        cached.expandedColumns == panel.gridExpandedColumnsConfig {
       return cached
     }
-    let packed = panel.packGridRows(state: gridState, maxColumns: maxCols, specialCommentIndices: specialCommentIndices)
+    let packed = panel.packGridRows(state: gridState, maxColumns: maxCols)
     gridState.packedRows = packed
     return packed
   }
@@ -399,13 +401,13 @@ private extension SquirrelInputController {
   func refreshGridPanelOnly() {
     guard let panel = NSApp.squirrelAppDelegate.panel, !gridState.candidates.isEmpty else { return }
     let packed = ensurePackedRows(panel: panel)
-    let layout = panel.buildGridLayout(packed: packed, state: gridState, specialCommentIndices: specialCommentIndices)
+    let layout = panel.buildGridLayout(packed: packed, state: gridState)
     presentGridLayout(layout, panel: panel)
   }
 
   func syncGridHighlightAndRefresh(panel: SquirrelPanel) {
     let packed = ensurePackedRows(panel: panel)
-    let layout = panel.buildGridLayout(packed: packed, state: gridState, specialCommentIndices: specialCommentIndices)
+    let layout = panel.buildGridLayout(packed: packed, state: gridState)
     guard !layout.allRows.isEmpty else { return }
     let row = layout.allRows[layout.activeRow]
     guard !row.cells.isEmpty else { return }
