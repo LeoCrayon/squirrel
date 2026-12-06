@@ -14,7 +14,6 @@ extension SquirrelInputController {
     if success {
       gridState.reset()
       gridState.compositionKey = ""
-      inputPositionTracker.reset()
       rimeUpdate()
     }
     return success
@@ -381,7 +380,8 @@ private extension SquirrelInputController {
   func presentGridLayout(_ layout: SquirrelGridLayout, panel: SquirrelPanel) {
     guard let client = client else { return }
     gridState.currentLayout = layout
-    let inputPos = currentInputPosition(for: client, hasActiveComposition: true)
+    var inputPos = NSRect()
+    client.attributes(forCharacterIndex: 0, lineHeightRectangle: &inputPos)
     panel.position = inputPos
     panel.inputController = self
     panel.updateGrid(layout, preedit: gridState.panelPreedit, selRange: gridState.panelSelRange, caretPos: gridState.panelCaretPos)
