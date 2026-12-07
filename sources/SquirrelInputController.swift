@@ -11,25 +11,25 @@ final class SquirrelInputController: IMKInputController {
   private static let keyRollOver = 50
   private static var unknownAppCnt: UInt = 0
 
-  weak var client: IMKTextInput?
+  private(set) weak var client: IMKTextInput?
   let rimeAPI: RimeApi_stdbool = rime_get_api_stdbool().pointee
   private var preedit: String = ""
   private var selRange: NSRange = .empty
   private var caretPos: Int = 0
   private var lastModifiers: NSEvent.ModifierFlags = .init()
-  var session: RimeSessionId = 0
-  var schemaId: String = ""
-  var inlinePreedit = false
-  var inlineCandidate = false
+  private(set) var session: RimeSessionId = 0
+  private(set) var schemaId: String = ""
+  private(set) var inlinePreedit = false
+  private var inlineCandidate = false
   private var chordKeyCodes: [UInt32] = .init(repeating: 0, count: SquirrelInputController.keyRollOver)
   private var chordModifiers: [UInt32] = .init(repeating: 0, count: SquirrelInputController.keyRollOver)
   private var chordKeyCount: Int = 0
   private var chordTimer: Timer?
   private var chordDuration: TimeInterval = 0
   private var currentApp: String = ""
+  private var inputPositionTracker = SquirrelInputPositionTracker()
 
   var gridState = SquirrelGridState()
-  var inputPositionTracker = SquirrelInputPositionTracker()
 
   // swiftlint:disable:next cyclomatic_complexity
   override func handle(_ event: NSEvent!, client sender: Any!) -> Bool {
@@ -114,7 +114,7 @@ final class SquirrelInputController: IMKInputController {
                                                            caps: modifiers.contains(.capsLock))
         if rimeKeycode != 0 {
           let rimeModifiers = SquirrelKeycode.osxModifiersToRime(modifiers: modifiers)
-          if handleGridKey(rimeKeycode, modifiers: rimeModifiers, eventModifiers: modifiers) {
+          if handleGridKey(rimeKeycode, eventModifiers: modifiers) {
             handled = true
             break
           }
@@ -196,7 +196,6 @@ final class SquirrelInputController: IMKInputController {
       lastModifiers.remove(.capsLock)
     }
     preedit = ""
-    inputPositionTracker.reset()
     if session != 0 {
       let state = rimeAPI.get_option(session, "ascii_mode")
       let label = rimeAPI.get_state_label_abbreviated(session, "ascii_mode", state, true).asString
@@ -227,23 +226,20 @@ final class SquirrelInputController: IMKInputController {
   }
 
   override func deactivateServer(_ sender: Any!) {
-    inputPositionTracker.reset()
     hidePalettes()
     commitComposition(sender)
     client = nil
   }
 
   override func hidePalettes() {
-    gridState.reset()
-    gridState.compositionKey = ""
+    gridState.endComposition()
     inputPositionTracker.reset()
     NSApp.squirrelAppDelegate.panel?.hide()
     super.hidePalettes()
   }
 
   override func commitComposition(_ sender: Any!) {
-    gridState.reset()
-    gridState.compositionKey = ""
+    gridState.endComposition()
     inputPositionTracker.reset()
     self.client ?= sender as? IMKTextInput
     if session != 0 {
@@ -266,6 +262,8 @@ final class SquirrelInputController: IMKInputController {
     setting.target = self
     let wiki = NSMenuItem(title: NSLocalizedString("Rime Wiki...", comment: "Menu item"), action: #selector(openWiki), keyEquivalent: "")
     wiki.target = self
+    let update = NSMenuItem(title: NSLocalizedString("Check for updates...", comment: "Menu item"), action: #selector(checkForUpdates), keyEquivalent: "")
+    update.target = self
 
     let menu = NSMenu()
     menu.addItem(deploy)
@@ -273,11 +271,7 @@ final class SquirrelInputController: IMKInputController {
     menu.addItem(logDir)
     menu.addItem(setting)
     menu.addItem(wiki)
-    if SquirrelApplicationDelegate.enableAutoUpdate {
-      let update = NSMenuItem(title: NSLocalizedString("Check for updates...", comment: "Menu item"), action: #selector(checkForUpdates), keyEquivalent: "")
-      update.target = self
-      menu.addItem(update)
-    }
+    menu.addItem(update)
 
     return menu
   }
@@ -327,7 +321,7 @@ final class SquirrelInputController: IMKInputController {
   }
 }
 
-extension SquirrelInputController {
+private extension SquirrelInputController {
 
   func onChordTimer(_: Timer) {
     var processedKeys = false
@@ -460,7 +454,10 @@ extension SquirrelInputController {
       _ = rimeAPI.free_commit(&commitText)
     }
   }
+}
 
+// Also called from SquirrelInputController+Grid.swift.
+extension SquirrelInputController {
   // Preserve reserved comment marks when librime requests a UI-only refresh.
   func rimeUpdate(clearReservedComments: Bool = true) {
     if clearReservedComments {
@@ -474,6 +471,7 @@ extension SquirrelInputController {
       if let schema_id = status.schema_id, schemaId == "" || schemaId != String(cString: schema_id) {
         schemaId = String(cString: schema_id)
         NSApp.squirrelAppDelegate.loadSettings(for: schemaId)
+        loadGridSchemaKeys()
         if let panel = NSApp.squirrelAppDelegate.panel {
           inlinePreedit = (panel.inlinePreedit && !rimeAPI.get_option(session, "no_inline")) || rimeAPI.get_option(session, "inline")
           inlineCandidate = panel.inlineCandidate && !rimeAPI.get_option(session, "no_inline")
@@ -492,48 +490,7 @@ extension SquirrelInputController {
       let caretPos = String.Index(preedit.utf8.index(preedit.utf8.startIndex, offsetBy: Int(ctx.composition.cursor_pos)), within: preedit) ?? preedit.startIndex
 
       if inlineCandidate {
-        var candidatePreview = ctx.commit_text_preview.map { String(cString: $0) } ?? ""
-        let endOfCandidatePreview = candidatePreview.endIndex
-        if inlinePreedit {
-          // 左移光標後的情形：
-          // preedit:             ^已選某些字[xiang zuo yi dong]|guangbiao$
-          // commit_text_preview: ^已選某些字向左移動$
-          // candidate_preview:   ^已選某些字[向左移動]|guangbiao$
-          // 繼續翻頁至指定更短字詞的情形：
-          // preedit:             ^已選某些字[xiang zuo]yidong|guangbiao$
-          // commit_text_preview: ^已選某些字向左yidong$
-          // candidate_preview:   ^已選某些字[向左]yidong|guangbiao$
-          // 光標移至當前段落最左端的情形：
-          // preedit:             ^已選某些字|[xiang zuo yi dong guang biao]$
-          // commit_text_preview: ^已選某些字向左移動光標$
-          // candidate_preview:   ^已選某些字|[向左移動光標]$
-          // 討論：
-          // preedit 與 commit_text_preview 中“已選某些字”部分一致
-          // 因此，選中範圍即正在翻譯的碼段“向左移動”中，兩者的 start 值一致
-          // 光標位置的範圍是 start ..= endOfCandidatePreview
-          if caretPos >= end && caretPos < preedit.endIndex {
-            // 從 preedit 截取光標後未翻譯的編碼“guangbiao”
-            candidatePreview += preedit[caretPos...]
-          }
-        } else {
-          // 翻頁至指定更短字詞的情形：
-          // preedit:             ^已選某些字[xiang zuo]yidong|guangbiao$
-          // commit_text_preview: ^已選某些字向左yidongguangbiao$
-          // candidate_preview:   ^已選某些字[向左???]|$
-          // 光標移至當前段落最左端，繼續翻頁至指定更短字詞的情形：
-          // preedit:             ^已選某些字|[xiang zuo]yidongguangbiao$
-          // commit_text_preview: ^已選某些字向左yidongguangbiao$
-          // candidate_preview:   ^已選某些字|[向左]???$
-          // FIXME: add librime APIs to support preview candidate without remaining code.
-        }
-        // preedit can contain additional prompt text before start:
-        // ^(prompt)[selection]$
-        let start = min(start, candidatePreview.endIndex)
-        let caretPos = caretPos <= start ? caretPos : endOfCandidatePreview
-        show(preedit: candidatePreview,
-             selRange: NSRange(location: start.utf16Offset(in: candidatePreview),
-                               length: candidatePreview.utf16.distance(from: start, to: candidatePreview.endIndex)),
-             caretPos: caretPos.utf16Offset(in: candidatePreview))
+        showInlineCandidate(ctx: ctx, preedit: preedit, start: start, end: end, caretPos: caretPos)
       } else {
         if inlinePreedit {
           show(preedit: preedit, selRange: NSRange(location: start.utf16Offset(in: preedit), length: preedit.utf16.distance(from: start, to: end)), caretPos: caretPos.utf16Offset(in: preedit))
@@ -579,18 +536,95 @@ extension SquirrelInputController {
           labels: labels
         )
       } else {
-        gridState.reset()
-        gridState.compositionKey = ""
+        gridState.endComposition()
         showPanel(preedit: inlinePreedit ? "" : preedit, selRange: selRange, caretPos: caretPos.utf16Offset(in: preedit),
                   candidates: candidates, comments: comments, labels: labels, highlighted: Int(ctx.menu.highlighted_candidate_index),
                   page: page, lastPage: lastPage)
       }
       _ = rimeAPI.free_context(&ctx)
     } else {
-      gridState.reset()
-      gridState.compositionKey = ""
       hidePalettes()
     }
+  }
+
+  // Refreshes only the inline candidate preview, for when the grid moves librime's highlight
+  // without going through a full rimeUpdate().
+  func updateInlineCandidate() {
+    guard inlineCandidate else { return }
+    var ctx = RimeContext_stdbool.rimeStructInit()
+    guard rimeAPI.get_context(session, &ctx) else { return }
+    defer { _ = rimeAPI.free_context(&ctx) }
+    let preedit = ctx.composition.preedit.map({ String(cString: $0) }) ?? ""
+    let start = String.Index(preedit.utf8.index(preedit.utf8.startIndex, offsetBy: Int(ctx.composition.sel_start)), within: preedit) ?? preedit.startIndex
+    let end = String.Index(preedit.utf8.index(preedit.utf8.startIndex, offsetBy: Int(ctx.composition.sel_end)), within: preedit) ?? preedit.startIndex
+    let caretPos = String.Index(preedit.utf8.index(preedit.utf8.startIndex, offsetBy: Int(ctx.composition.cursor_pos)), within: preedit) ?? preedit.startIndex
+    showInlineCandidate(ctx: ctx, preedit: preedit, start: start, end: end, caretPos: caretPos)
+  }
+
+  // Where the panel should appear, following the host window if it was dragged mid-composition.
+  func currentInputPosition(for client: IMKTextInput, hasActiveComposition: Bool) -> NSRect {
+    var rawAttr0 = NSRect()
+    client.attributes(forCharacterIndex: 0, lineHeightRectangle: &rawAttr0)
+    let bundleID = client.bundleIdentifier() ?? ""
+    return inputPositionTracker.resolve(
+      rawAttr0: rawAttr0,
+      bundleID: bundleID,
+      hasActiveComposition: hasActiveComposition,
+      findWindowAtAttr0: {
+        SquirrelInputPositionTracker.findHostWindow(containingAppKitRect: rawAttr0, bundleID: bundleID)
+      },
+      lookupWindowTopLeft: { windowID in
+        SquirrelInputPositionTracker.windowQuartzTopLeft(windowID: windowID)
+      }
+    )
+  }
+}
+
+private extension SquirrelInputController {
+  // Shows commit_text_preview as marked text; start, end and caretPos index into preedit.
+  func showInlineCandidate(ctx: RimeContext_stdbool, preedit: String, start: String.Index, end: String.Index, caretPos: String.Index) {
+    var candidatePreview = ctx.commit_text_preview.map { String(cString: $0) } ?? ""
+    let endOfCandidatePreview = candidatePreview.endIndex
+    if inlinePreedit {
+      // 左移光標後的情形：
+      // preedit:             ^已選某些字[xiang zuo yi dong]|guangbiao$
+      // commit_text_preview: ^已選某些字向左移動$
+      // candidate_preview:   ^已選某些字[向左移動]|guangbiao$
+      // 繼續翻頁至指定更短字詞的情形：
+      // preedit:             ^已選某些字[xiang zuo]yidong|guangbiao$
+      // commit_text_preview: ^已選某些字向左yidong$
+      // candidate_preview:   ^已選某些字[向左]yidong|guangbiao$
+      // 光標移至當前段落最左端的情形：
+      // preedit:             ^已選某些字|[xiang zuo yi dong guang biao]$
+      // commit_text_preview: ^已選某些字向左移動光標$
+      // candidate_preview:   ^已選某些字|[向左移動光標]$
+      // 討論：
+      // preedit 與 commit_text_preview 中“已選某些字”部分一致
+      // 因此，選中範圍即正在翻譯的碼段“向左移動”中，兩者的 start 值一致
+      // 光標位置的範圍是 start ..= endOfCandidatePreview
+      if caretPos >= end && caretPos < preedit.endIndex {
+        // 從 preedit 截取光標後未翻譯的編碼“guangbiao”
+        candidatePreview += preedit[caretPos...]
+      }
+    } else {
+      // 翻頁至指定更短字詞的情形：
+      // preedit:             ^已選某些字[xiang zuo]yidong|guangbiao$
+      // commit_text_preview: ^已選某些字向左yidongguangbiao$
+      // candidate_preview:   ^已選某些字[向左???]|$
+      // 光標移至當前段落最左端，繼續翻頁至指定更短字詞的情形：
+      // preedit:             ^已選某些字|[xiang zuo]yidongguangbiao$
+      // commit_text_preview: ^已選某些字向左yidongguangbiao$
+      // candidate_preview:   ^已選某些字|[向左]???$
+      // FIXME: add librime APIs to support preview candidate without remaining code.
+    }
+    // preedit can contain additional prompt text before start:
+    // ^(prompt)[selection]$
+    let start = min(start, candidatePreview.endIndex)
+    let caretPos = caretPos <= start ? caretPos : endOfCandidatePreview
+    show(preedit: candidatePreview,
+         selRange: NSRange(location: start.utf16Offset(in: candidatePreview),
+                           length: candidatePreview.utf16.distance(from: start, to: candidatePreview.endIndex)),
+         caretPos: caretPos.utf16Offset(in: candidatePreview))
   }
 
   func commit(string: String) {
@@ -614,7 +648,6 @@ extension SquirrelInputController {
 
     client.insertText(string, replacementRange: .empty)
     preedit = ""
-    inputPositionTracker.reset()
     hidePalettes()
   }
 
@@ -638,90 +671,6 @@ extension SquirrelInputController {
     let attrs = mark(forStyle: kTSMHiliteSelectedRawText, at: remainingRange)! as! [NSAttributedString.Key: Any]
     attrString.setAttributes(attrs, range: remainingRange)
     client.setMarkedText(attrString, selectionRange: NSRange(location: caretPos, length: 0), replacementRange: .empty)
-  }
-
-  func currentInputPosition(for client: IMKTextInput, hasActiveComposition: Bool) -> NSRect {
-    var rawAttr0 = NSRect.zero
-    client.attributes(forCharacterIndex: 0, lineHeightRectangle: &rawAttr0)
-    let bundleID = client.bundleIdentifier() ?? ""
-    return inputPositionTracker.resolve(
-      rawAttr0: rawAttr0,
-      bundleID: bundleID,
-      hasActiveComposition: hasActiveComposition,
-      findWindowAtAttr0: {
-        Self.findHostWindow(containingAppKitRect: rawAttr0, bundleID: bundleID)
-      },
-      lookupWindowTopLeft: { windowID in
-        Self.windowQuartzTopLeft(windowID: windowID)
-      }
-    )
-  }
-
-  private static func findHostWindow(
-    containingAppKitRect rect: NSRect,
-    bundleID: String
-  ) -> (windowID: CGWindowID, quartzTopLeft: CGPoint)? {
-    guard let windowList = CGWindowListCopyWindowInfo(
-      [.optionOnScreenOnly, .excludeDesktopElements],
-      kCGNullWindowID
-    ) as? [[String: Any]] else {
-      return nil
-    }
-
-    let selfPID = ProcessInfo.processInfo.processIdentifier
-    var targetPIDs = Set<pid_t>()
-    if let frontApp = NSWorkspace.shared.frontmostApplication,
-       frontApp.processIdentifier != selfPID,
-       bundleID.isEmpty || frontApp.bundleIdentifier == bundleID {
-      targetPIDs.insert(frontApp.processIdentifier)
-    }
-    if !bundleID.isEmpty {
-      for app in NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
-      where app.processIdentifier != selfPID {
-        targetPIDs.insert(app.processIdentifier)
-      }
-    }
-    guard !targetPIDs.isEmpty else { return nil }
-
-    let primaryHeight = (NSScreen.screens.first(where: { $0.frame.origin == .zero }) ?? NSScreen.screens.first)?.frame.height ?? 0
-    guard primaryHeight > 0 else { return nil }
-    let caretQuartzPoint = CGPoint(x: rect.midX, y: primaryHeight - rect.midY)
-
-    let entries: [SquirrelInputPositionTracker.WindowEntry] = windowList.compactMap { info in
-      guard let ownerPID = info[kCGWindowOwnerPID as String] as? pid_t,
-            let winNum = info[kCGWindowNumber as String] as? UInt32,
-            let boundsDict = info[kCGWindowBounds as String] as? NSDictionary,
-            let qRect = CGRect(dictionaryRepresentation: boundsDict) else {
-        return nil
-      }
-      let layer = (info[kCGWindowLayer as String] as? Int) ?? 0
-      let alpha = (info[kCGWindowAlpha as String] as? Double) ?? 1.0
-      return SquirrelInputPositionTracker.WindowEntry(
-        windowID: CGWindowID(winNum),
-        ownerPID: ownerPID,
-        bounds: qRect,
-        layer: layer,
-        alpha: alpha
-      )
-    }
-    return SquirrelInputPositionTracker.selectHostWindow(
-      from: entries,
-      targetPIDs: targetPIDs,
-      caretQuartzPoint: caretQuartzPoint
-    )
-  }
-
-  private static func windowQuartzTopLeft(windowID: CGWindowID) -> CGPoint? {
-    guard let windowList = CGWindowListCopyWindowInfo(
-      [.optionIncludingWindow],
-      windowID
-    ) as? [[String: Any]],
-          let info = windowList.first,
-          let boundsDict = info[kCGWindowBounds as String] as? NSDictionary,
-          let qRect = CGRect(dictionaryRepresentation: boundsDict) else {
-      return nil
-    }
-    return qRect.origin
   }
 
   // swiftlint:disable:next function_parameter_count
@@ -756,4 +705,5 @@ extension SquirrelInputController {
       object: status
     )
   }
+
 }

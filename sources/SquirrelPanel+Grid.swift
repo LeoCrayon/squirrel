@@ -2,12 +2,92 @@
 //  SquirrelPanel+Grid.swift
 //  Squirrel
 //
-//  Created by Leo Liu on 5/9/24.
-//
 
 import AppKit
 
+// Grid-only presentation state of the panel. It is kept in one place so that the classic
+// panel code only has to reset it.
+struct SquirrelGridPanelState {
+  var pressedHit: SquirrelGridHitResult = .none
+  var lastCardScreenRect: NSRect = .zero
+  var lastWasAboveCursor = false
+  var lastCompositionID: Int?
+  var collapseResizeWorkItem: DispatchWorkItem?
+  var activeShrinkTargetSize: NSSize?
+  var scrollDelta: CGFloat = 0
+  var scrollTime: Date = .distantPast
+}
+
 extension SquirrelPanel {
+  var isExpandableGridEnabled: Bool {
+    view.currentTheme.expandableGrid && view.currentTheme.linear && !view.currentTheme.vertical
+  }
+  var gridMaxColumnsConfig: Int {
+    view.currentTheme.gridMaxColumns
+  }
+  var gridExpandedColumnsConfig: Int {
+    view.currentTheme.gridExpandedColumns
+  }
+  var gridVisibleRowsConfig: Int {
+    view.currentTheme.gridVisibleRows
+  }
+  var gridTopMarginConfig: Int {
+    view.currentTheme.gridTopMarginRows
+  }
+  var gridBottomMarginConfig: Int {
+    view.currentTheme.gridBottomMarginRows
+  }
+  var gridPagingModeConfig: SquirrelTheme.GridPagingMode {
+    view.currentTheme.gridPagingMode
+  }
+
+  static func makeGridGlassBackdrop() -> NSView? {
+    if #available(macOS 26.0, *) {
+      let glass = NSGlassEffectView()
+      glass.style = .regular
+      glass.tintColor = nil
+      glass.wantsLayer = true
+      glass.isHidden = true
+      return glass
+    } else {
+      return nil
+    }
+  }
+
+  static func makeGridBlurBackdrop() -> NSVisualEffectView {
+    let blur = NSVisualEffectView()
+    blur.blendingMode = .behindWindow
+    blur.material = .hudWindow
+    blur.state = .active
+    blur.wantsLayer = true
+    blur.layer?.cornerCurve = .continuous
+    blur.layer?.masksToBounds = true
+    blur.isHidden = true
+    return blur
+  }
+
+  // The panel is being hidden: forget everything about the grid that was on screen.
+  func resetGridPresentation() {
+    gridPresentation.collapseResizeWorkItem?.cancel()
+    gridPresentation = SquirrelGridPanelState()
+    view.resetGridAnimationState()
+  }
+
+  // The classic candidate list or a status message takes over the panel.
+  func leaveGridPresentation() {
+    gridPresentation.collapseResizeWorkItem?.cancel()
+    gridPresentation.collapseResizeWorkItem = nil
+    gridPresentation.activeShrinkTargetSize = nil
+    gridGlassBack?.isHidden = true
+    gridBlurBack.isHidden = true
+    view.gridActivePillView.isHidden = true
+    view.gridHighlightOverlayView.isHidden = true
+    hasShadow = true
+  }
+
+  // The slot whose label ("8") is used when measuring reference cell widths.
+  static let gridReferenceLabelSlot = 7
+
   struct GridMetrics {
     let maxRowWidth: CGFloat
     let outerPadX: CGFloat
@@ -23,7 +103,7 @@ extension SquirrelPanel {
     let targetGridWidth: CGFloat
   }
 
-  func gridMetrics(isExpanded: Bool, selectLabels: [String], specialCommentIndices: [ReservedPropertyKey: Set<Int>]) -> GridMetrics {
+  func gridMetrics(isExpanded: Bool, selectLabels: [String]) -> GridMetrics {
     currentScreen()
     let theme = view.currentTheme
     let outerPadX: CGFloat = max(3, theme.borderWidth > 0 ? min(theme.borderWidth + 2, 5) : 4)
@@ -40,11 +120,11 @@ extension SquirrelPanel {
     let formatContext = SquirrelGridLayoutEngine.CellFormatContext(
       selectLabels: selectLabels,
       theme: theme,
-      specialCommentIndices: specialCommentIndices
+      specialCommentIndices: [:]
     )
     let singleCharSample = SquirrelGridLayoutEngine.formatCell(
       candidate: SquirrelGridCandidate(globalIndex: -1, text: "啊", comment: ""),
-      slot: 7,
+      slot: Self.gridReferenceLabelSlot,
       showLabel: true,
       isHighlighted: false,
       context: formatContext
@@ -52,7 +132,7 @@ extension SquirrelPanel {
     let singleCharRefW = ceil(singleCharSample.size().width) + cellPadX * 2
     let twoCharSample = SquirrelGridLayoutEngine.formatCell(
       candidate: SquirrelGridCandidate(globalIndex: -1, text: "设定", comment: ""),
-      slot: 7,
+      slot: Self.gridReferenceLabelSlot,
       showLabel: true,
       isHighlighted: false,
       context: formatContext
@@ -84,21 +164,13 @@ extension SquirrelPanel {
     )
   }
 
-  func packGridRows(
-    state: SquirrelGridState,
-    maxColumns: Int,
-    specialCommentIndices: [ReservedPropertyKey: Set<Int>]
-  ) -> SquirrelGridPackedRows {
+  func packGridRows(state: SquirrelGridState, maxColumns: Int) -> SquirrelGridPackedRows {
     let theme = view.currentTheme
-    let metrics = gridMetrics(
-      isExpanded: state.isExpanded,
-      selectLabels: state.selectLabels,
-      specialCommentIndices: specialCommentIndices
-    )
+    let metrics = gridMetrics(isExpanded: state.isExpanded, selectLabels: state.selectLabels)
     let formatContext = SquirrelGridLayoutEngine.CellFormatContext(
       selectLabels: state.selectLabels,
       theme: theme,
-      specialCommentIndices: specialCommentIndices
+      specialCommentIndices: state.commentMarks
     )
     let packConfig = SquirrelGridPackConfig(
       maxColumns: maxColumns,
@@ -109,36 +181,36 @@ extension SquirrelPanel {
       unitRefWidth: metrics.unitRefWidth,
       colGap: metrics.colGap
     )
-    return SquirrelGridLayoutEngine.packRows(candidates: state.candidates, config: packConfig) { cand, slot in
-      let sampleAttr = SquirrelGridLayoutEngine.formatCell(
+    // packRows() asks for the same cell more than once, and measuring text is the expensive part.
+    struct WidthKey: Hashable {
+      let globalIndex: Int
+      let slot: Int
+    }
+    var textWidths = [WidthKey: CGFloat]()
+    func textWidth(of cand: SquirrelGridCandidate, slot: Int) -> CGFloat {
+      let key = WidthKey(globalIndex: cand.globalIndex, slot: slot)
+      if let width = textWidths[key] {
+        return width
+      }
+      let width = SquirrelGridLayoutEngine.formatCell(
         candidate: cand,
         slot: slot,
         showLabel: true,
         isHighlighted: false,
         context: formatContext
-      )
-      let wideAttr = SquirrelGridLayoutEngine.formatCell(
-        candidate: cand,
-        slot: 7,
-        showLabel: true,
-        isHighlighted: false,
-        context: formatContext
-      )
-      return ceil(max(sampleAttr.size().width, wideAttr.size().width)) + metrics.cellPadX * 2
+      ).size().width
+      textWidths[key] = width
+      return width
+    }
+    return SquirrelGridLayoutEngine.packRows(candidates: state.candidates, config: packConfig) { cand, slot in
+      // Also measure with the reference label, so that a cell is never narrower than in its sample slot.
+      ceil(max(textWidth(of: cand, slot: slot), textWidth(of: cand, slot: Self.gridReferenceLabelSlot))) + metrics.cellPadX * 2
     }
   }
 
-  func buildGridLayout(
-    packed: SquirrelGridPackedRows,
-    state: SquirrelGridState,
-    specialCommentIndices: [ReservedPropertyKey: Set<Int>]
-  ) -> SquirrelGridLayout {
+  func buildGridLayout(packed: SquirrelGridPackedRows, state: SquirrelGridState) -> SquirrelGridLayout {
     let theme = view.currentTheme
-    let metrics = gridMetrics(
-      isExpanded: state.isExpanded,
-      selectLabels: state.selectLabels,
-      specialCommentIndices: specialCommentIndices
-    )
+    let metrics = gridMetrics(isExpanded: state.isExpanded, selectLabels: state.selectLabels)
     let input = SquirrelGridLayoutBuildInput(
       compositionID: state.compositionID,
       preedit: state.panelPreedit,
@@ -149,7 +221,7 @@ extension SquirrelPanel {
       viewportTopRow: state.viewportTopRow,
       hoveredGlobalIndex: state.hoveredGlobalIndex,
       hasMore: state.hasMore,
-      specialCommentIndices: specialCommentIndices,
+      specialCommentIndices: state.commentMarks,
       theme: theme,
       maxRowWidth: metrics.maxRowWidth,
       outerPadX: metrics.outerPadX,
@@ -162,16 +234,6 @@ extension SquirrelPanel {
       chevronSlotWidth: metrics.chevronSlotWidth
     )
     return SquirrelGridLayoutEngine.buildLayout(packed: packed, input: input)
-  }
-
-  func updateGrid(_ layout: SquirrelGridLayout, preedit: String, selRange: NSRange, caretPos: Int) {
-    self.preedit = preedit
-    self.selRange = selRange
-    self.caretPos = caretPos
-    statusMessage = ""
-    statusTimer?.invalidate()
-    statusTimer = nil
-    showGrid(layout)
   }
 
   // swiftlint:disable:next cyclomatic_complexity
@@ -199,28 +261,28 @@ extension SquirrelPanel {
     if cardScreenRect.maxY > boundsRect.maxY { cardScreenRect.origin.y = boundsRect.maxY - cardScreenRect.height }
     if cardScreenRect.minY < boundsRect.minY { cardScreenRect.origin.y = boundsRect.minY }
 
-    let sameComp = (lastGridCompositionID == layout.compositionID) && (lastGridCardScreenRect != .zero)
+    let sameComp = (gridPresentation.lastCompositionID == layout.compositionID) && (gridPresentation.lastCardScreenRect != .zero)
     let animate = theme.gridAnimation && sameComp
-    let flippedSide = sameComp && (isAboveCursor != lastGridWasAboveCursor)
+    let flippedSide = sameComp && (isAboveCursor != gridPresentation.lastWasAboveCursor)
     let pad = SquirrelView.gridShadowPadding
     let targetWindowFrame = cardScreenRect.insetBy(dx: -pad, dy: -pad)
     let resizeAnchor: SquirrelGridResizeAnchor = isAboveCursor ? .bottom : .top
 
-    let keepingInFlightShrink = gridCollapseResizeWorkItem != nil
+    let keepingInFlightShrink = gridPresentation.collapseResizeWorkItem != nil
       && sameComp
       && !flippedSide
-      && (gridActiveShrinkTargetSize == layout.panelSize)
-      && (lastGridCardScreenRect.origin == cardScreenRect.origin)
+      && (gridPresentation.activeShrinkTargetSize == layout.panelSize)
+      && (gridPresentation.lastCardScreenRect.origin == cardScreenRect.origin)
     if !keepingInFlightShrink {
-      gridCollapseResizeWorkItem?.cancel()
-      gridCollapseResizeWorkItem = nil
-      gridActiveShrinkTargetSize = nil
+      gridPresentation.collapseResizeWorkItem?.cancel()
+      gridPresentation.collapseResizeWorkItem = nil
+      gridPresentation.activeShrinkTargetSize = nil
     }
 
     let isShrinking = !keepingInFlightShrink
       && animate
       && !flippedSide
-      && (layout.panelSize.height < lastGridCardScreenRect.height)
+      && (layout.panelSize.height < gridPresentation.lastCardScreenRect.height)
 
     if self.hasShadow {
       self.hasShadow = false
@@ -230,7 +292,7 @@ extension SquirrelPanel {
     }
 
     let activeBack = configureGridBackdrop(theme: theme, targetAppearance: targetAppearance)
-    let sizeChanged = sameComp && (lastGridCardScreenRect.size != layout.panelSize)
+    let sizeChanged = sameComp && (gridPresentation.lastCardScreenRect.size != layout.panelSize)
     var pendingBackEndFrame: NSRect?
 
     CATransaction.begin()
@@ -262,12 +324,12 @@ extension SquirrelPanel {
       targetBackFrame = NSRect(x: pad, y: overlayY, width: layout.panelSize.width, height: layout.panelSize.height)
       view.drawGrid(layout, resizeAnchor: resizeAnchor, animateResize: true)
 
-      gridActiveShrinkTargetSize = layout.panelSize
+      gridPresentation.activeShrinkTargetSize = layout.panelSize
       let workItem = DispatchWorkItem { [weak self] in
         guard let self, self.view.gridLayout?.compositionID == layout.compositionID else { return }
         self.finalizeShrinkWindowFrame(targetWindowFrame: targetWindowFrame, layout: layout, activeBack: activeBack, pad: pad)
       }
-      gridCollapseResizeWorkItem = workItem
+      gridPresentation.collapseResizeWorkItem = workItem
       DispatchQueue.main.asyncAfter(deadline: .now() + 0.28, execute: workItem)
     } else {
       view.gridContentOrigin = NSPoint(x: pad, y: pad)
@@ -284,9 +346,9 @@ extension SquirrelPanel {
     if let activeBack, !keepingInFlightShrink {
       if animate && sizeChanged && !flippedSide {
         let fromY = resizeAnchor == .top
-          ? (activeBoundsHeight - pad - lastGridCardScreenRect.height)
+          ? (activeBoundsHeight - pad - gridPresentation.lastCardScreenRect.height)
           : pad
-        let fromBackFrame = NSRect(x: pad, y: fromY, width: lastGridCardScreenRect.width, height: lastGridCardScreenRect.height)
+        let fromBackFrame = NSRect(x: pad, y: fromY, width: gridPresentation.lastCardScreenRect.width, height: gridPresentation.lastCardScreenRect.height)
         activeBack.frame = fromBackFrame
         pendingBackEndFrame = targetBackFrame
       } else if activeBack.frame != targetBackFrame {
@@ -323,19 +385,19 @@ extension SquirrelPanel {
       }
     }
 
-    lastGridCardScreenRect = cardScreenRect
-    lastGridWasAboveCursor = isAboveCursor
-    lastGridCompositionID = layout.compositionID
+    gridPresentation.lastCardScreenRect = cardScreenRect
+    gridPresentation.lastWasAboveCursor = isAboveCursor
+    gridPresentation.lastCompositionID = layout.compositionID
   }
 
   // swiftlint:disable:next cyclomatic_complexity
   func handleGridEvent(_ event: NSEvent) {
     switch event.type {
     case .leftMouseDown:
-      gridPressedHit = view.gridHitTest(at: mousePosition())
+      gridPresentation.pressedHit = view.gridHitTest(at: mousePosition())
     case .leftMouseUp:
       let hit = view.gridHitTest(at: mousePosition())
-      if hit == gridPressedHit {
+      if hit == gridPresentation.pressedHit {
         switch hit {
         case .toggleExpand:
           inputController?.toggleGridExpanded()
@@ -351,13 +413,13 @@ extension SquirrelPanel {
           break
         }
       }
-      gridPressedHit = .none
+      gridPresentation.pressedHit = .none
     case .mouseEntered:
       acceptsMouseMovedEvents = true
     case .mouseExited:
       acceptsMouseMovedEvents = false
       inputController?.setGridHover(globalIndex: nil)
-      gridPressedHit = .none
+      gridPresentation.pressedHit = .none
     case .mouseMoved:
       let hit = view.gridHitTest(at: mousePosition())
       if case .candidate(let globalIndex, _, _) = hit {
@@ -435,8 +497,8 @@ private extension SquirrelPanel {
   ) {
     CATransaction.begin()
     CATransaction.setDisableActions(true)
-    gridActiveShrinkTargetSize = nil
-    gridCollapseResizeWorkItem = nil
+    gridPresentation.activeShrinkTargetSize = nil
+    gridPresentation.collapseResizeWorkItem = nil
     view.gridContentOrigin = NSPoint(x: pad, y: pad)
     if self.frame != targetWindowFrame {
       self.setFrame(targetWindowFrame, display: false)
@@ -455,44 +517,43 @@ private extension SquirrelPanel {
   func handleGridScrollEvent(_ event: NSEvent) {
     let stepThreshold: CGFloat = 24
     if event.phase == .began {
-      scrollDirection = .zero
+      gridPresentation.scrollDelta = 0
     } else if event.phase == .changed {
-      scrollDirection.dy += event.scrollingDeltaY
+      gridPresentation.scrollDelta += event.scrollingDeltaY
       var steps = 0
-      while abs(scrollDirection.dy) >= stepThreshold {
-        if scrollDirection.dy > 0 {
+      while abs(gridPresentation.scrollDelta) >= stepThreshold {
+        if gridPresentation.scrollDelta > 0 {
           steps -= 1
-          scrollDirection.dy -= stepThreshold
+          gridPresentation.scrollDelta -= stepThreshold
         } else {
           steps += 1
-          scrollDirection.dy += stepThreshold
+          gridPresentation.scrollDelta += stepThreshold
         }
       }
       if steps != 0 {
         inputController?.scrollGrid(rows: steps)
       }
     } else if event.phase == .ended || (event.phase == .init(rawValue: 0) && event.momentumPhase != .init(rawValue: 0)) {
-      if abs(scrollDirection.dy) > 10 {
-        inputController?.scrollGrid(rows: scrollDirection.dy > 0 ? -1 : 1)
+      if abs(gridPresentation.scrollDelta) > 10 {
+        inputController?.scrollGrid(rows: gridPresentation.scrollDelta > 0 ? -1 : 1)
       }
-      scrollDirection = .zero
+      gridPresentation.scrollDelta = 0
     } else if event.phase == .init(rawValue: 0) && event.momentumPhase == .init(rawValue: 0) {
-      if scrollTime.timeIntervalSinceNow < -1 {
-        scrollDirection = .zero
+      if gridPresentation.scrollTime.timeIntervalSinceNow < -1 {
+        gridPresentation.scrollDelta = 0
       }
-      scrollTime = .now
-      if (scrollDirection.dy >= 0 && event.scrollingDeltaY > 0) || (scrollDirection.dy <= 0 && event.scrollingDeltaY < 0) {
-        scrollDirection.dy += event.scrollingDeltaY
+      gridPresentation.scrollTime = .now
+      if (gridPresentation.scrollDelta >= 0 && event.scrollingDeltaY > 0) || (gridPresentation.scrollDelta <= 0 && event.scrollingDeltaY < 0) {
+        gridPresentation.scrollDelta += event.scrollingDeltaY
       } else {
-        scrollDirection = .zero
+        gridPresentation.scrollDelta = 0
       }
-      if abs(scrollDirection.dy) > 10 {
-        inputController?.scrollGrid(rows: scrollDirection.dy > 0 ? -1 : 1)
-        scrollDirection = .zero
+      if abs(gridPresentation.scrollDelta) > 10 {
+        inputController?.scrollGrid(rows: gridPresentation.scrollDelta > 0 ? -1 : 1)
+        gridPresentation.scrollDelta = 0
       }
     } else {
-      scrollDirection.dx += event.scrollingDeltaX
-      scrollDirection.dy += event.scrollingDeltaY
+      gridPresentation.scrollDelta += event.scrollingDeltaY
     }
   }
 }

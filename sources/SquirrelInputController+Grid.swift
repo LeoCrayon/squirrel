@@ -2,8 +2,6 @@
 //  SquirrelInputController+Grid.swift
 //  Squirrel
 //
-//  Created by Leo Liu on 5/9/24.
-//
 
 import InputMethodKit
 
@@ -12,9 +10,7 @@ extension SquirrelInputController {
     guard session != 0 else { return false }
     let success = rimeAPI.select_candidate(session, globalIndex)
     if success {
-      gridState.reset()
-      gridState.compositionKey = ""
-      inputPositionTracker.reset()
+      gridState.endComposition()
       rimeUpdate()
     }
     return success
@@ -89,6 +85,14 @@ extension SquirrelInputController {
     refreshGridPanelOnly()
   }
 
+  // Remembers which keys the schema spells with, so that handleGridKey leaves them to librime.
+  func loadGridSchemaKeys() {
+    let schema = SquirrelConfig()
+    _ = schema.open(schemaID: schemaId, baseConfig: nil)
+    gridState.spellerAlphabet = schema.getString("speller/alphabet") ?? ""
+    schema.close()
+  }
+
   // swiftlint:disable:next function_parameter_count
   func syncGridFromRimeContext(
     panel: SquirrelPanel,
@@ -116,8 +120,11 @@ extension SquirrelInputController {
       gridState.invalidateCandidates(preservingExpanded: gridState.isExpanded)
     }
 
+    // Reserved comment marks index into librime's current page, grid cells into the whole list.
+    gridState.commentMarks = specialCommentIndices.mapValues { marks in Set(marks.map { pageStart + $0 }) }
     gridState.rimePageSize = pageSize
     gridState.selectLabels = labels
+    gridState.selectKeys = ctx.menu.select_keys.map { String(cString: $0) } ?? ""
     gridState.panelPreedit = inlinePreedit ? "" : preedit
     gridState.panelSelRange = selRange
     gridState.panelCaretPos = caretPos
@@ -157,12 +164,12 @@ extension SquirrelInputController {
       }
     }
 
-    let layout = panel.buildGridLayout(packed: packed, state: gridState, specialCommentIndices: specialCommentIndices)
+    let layout = panel.buildGridLayout(packed: packed, state: gridState)
     presentGridLayout(layout, panel: panel)
   }
 
   // swiftlint:disable:next cyclomatic_complexity
-  func handleGridKey(_ rimeKeycode: UInt32, modifiers _: UInt32, eventModifiers: NSEvent.ModifierFlags) -> Bool {
+  func handleGridKey(_ rimeKeycode: UInt32, eventModifiers: NSEvent.ModifierFlags) -> Bool {
     guard let panel = NSApp.squirrelAppDelegate.panel,
           panel.isExpandableGridEnabled,
           !gridState.candidates.isEmpty else {
@@ -171,23 +178,21 @@ extension SquirrelInputController {
     let maxCols = effectiveGridMaxColumns(panel)
     _ = ensurePackedRows(panel: panel)
     if gridState.currentLayout == nil, let packed = gridState.packedRows {
-      gridState.currentLayout = panel.buildGridLayout(packed: packed, state: gridState, specialCommentIndices: specialCommentIndices)
+      gridState.currentLayout = panel.buildGridLayout(packed: packed, state: gridState)
     }
 
     let rawLength = rimeAPI.get_input(session).map { strlen($0) } ?? 0
-    let caretInPreedit = rimeAPI.get_caret_pos(session) < rawLength
-    let isChordTyping = rimeAPI.get_option(session, "_chord_typing")
-    let keyEvent = mapGridKeyEvent(rimeKeycode)
-
-    let action = gridState.interpretKey(
-      keyEvent,
+    let context = SquirrelGridKeyContext(
       eventModifiers: eventModifiers,
-      isCaretInsidePreedit: caretInPreedit,
-      isChordTyping: isChordTyping,
+      isCaretInsidePreedit: rimeAPI.get_caret_pos(session) < rawLength,
+      isChordTyping: rimeAPI.get_option(session, "_chord_typing"),
+      spellerAlphabet: gridState.spellerAlphabet,
+      selectKeys: gridState.selectKeys,
       maxColumns: maxCols,
       visibleRows: panel.gridVisibleRowsConfig,
       pagingMode: panel.gridPagingModeConfig
     )
+    let action = gridState.interpretKey(mapGridKeyEvent(rimeKeycode), context: context)
 
     switch action {
     case .passThrough:
@@ -261,7 +266,10 @@ private extension SquirrelInputController {
     case XK_Page_Up: return .pageUp
     case XK_equal: return .equal
     case XK_minus: return .minus
-    case XK_space: return .space
+    // Space confirms the highlighted candidate in librime, and the grid keeps librime's highlight
+    // in sync, so it is never a grid key. Schemas are free to give it another meaning.
+    case XK_space: return .other
+    case XK_KP_0...XK_KP_9: return .keypadDigit(Int(Int32(rimeKeycode) - XK_KP_0))
     default:
       if rimeKeycode >= 0x20 && rimeKeycode <= 0x7e, let scalar = UnicodeScalar(rimeKeycode) {
         return .printable(String(scalar))
@@ -373,7 +381,7 @@ private extension SquirrelInputController {
        cached.expandedColumns == panel.gridExpandedColumnsConfig {
       return cached
     }
-    let packed = panel.packGridRows(state: gridState, maxColumns: maxCols, specialCommentIndices: specialCommentIndices)
+    let packed = panel.packGridRows(state: gridState, maxColumns: maxCols)
     gridState.packedRows = packed
     return packed
   }
@@ -381,8 +389,7 @@ private extension SquirrelInputController {
   func presentGridLayout(_ layout: SquirrelGridLayout, panel: SquirrelPanel) {
     guard let client = client else { return }
     gridState.currentLayout = layout
-    let inputPos = currentInputPosition(for: client, hasActiveComposition: true)
-    panel.position = inputPos
+    panel.position = currentInputPosition(for: client, hasActiveComposition: true)
     panel.inputController = self
     panel.updateGrid(layout, preedit: gridState.panelPreedit, selRange: gridState.panelSelRange, caretPos: gridState.panelCaretPos)
   }
@@ -390,13 +397,13 @@ private extension SquirrelInputController {
   func refreshGridPanelOnly() {
     guard let panel = NSApp.squirrelAppDelegate.panel, !gridState.candidates.isEmpty else { return }
     let packed = ensurePackedRows(panel: panel)
-    let layout = panel.buildGridLayout(packed: packed, state: gridState, specialCommentIndices: specialCommentIndices)
+    let layout = panel.buildGridLayout(packed: packed, state: gridState)
     presentGridLayout(layout, panel: panel)
   }
 
   func syncGridHighlightAndRefresh(panel: SquirrelPanel) {
     let packed = ensurePackedRows(panel: panel)
-    let layout = panel.buildGridLayout(packed: packed, state: gridState, specialCommentIndices: specialCommentIndices)
+    let layout = panel.buildGridLayout(packed: packed, state: gridState)
     guard !layout.allRows.isEmpty else { return }
     let row = layout.allRows[layout.activeRow]
     guard !row.cells.isEmpty else { return }
@@ -404,34 +411,7 @@ private extension SquirrelInputController {
     gridState.activeRow = layout.activeRow
     gridState.activeCellIndex = layout.activeCellIndexInRow
     _ = rimeAPI.highlight_candidate(session, cell.globalIndex)
-    if inlineCandidate {
-      updateInlineCandidatePreview()
-    }
+    updateInlineCandidate()
     presentGridLayout(layout, panel: panel)
-  }
-
-  func updateInlineCandidatePreview() {
-    var ctx = RimeContext_stdbool.rimeStructInit()
-    guard rimeAPI.get_context(session, &ctx) else { return }
-    defer { _ = rimeAPI.free_context(&ctx) }
-    let preedit = ctx.composition.preedit.map { String(cString: $0) } ?? ""
-    let start = String.Index(preedit.utf8.index(preedit.utf8.startIndex, offsetBy: Int(ctx.composition.sel_start)), within: preedit) ?? preedit.startIndex
-    let end = String.Index(preedit.utf8.index(preedit.utf8.startIndex, offsetBy: Int(ctx.composition.sel_end)), within: preedit) ?? preedit.startIndex
-    let caretPos = String.Index(preedit.utf8.index(preedit.utf8.startIndex, offsetBy: Int(ctx.composition.cursor_pos)), within: preedit) ?? preedit.startIndex
-    var candidatePreview = ctx.commit_text_preview.map { String(cString: $0) } ?? ""
-    let endOfCandidatePreview = candidatePreview.endIndex
-    if inlinePreedit && caretPos >= end && caretPos < preedit.endIndex {
-      candidatePreview += preedit[caretPos...]
-    }
-    let clampedStart = min(start, candidatePreview.endIndex)
-    let clampedCaret = caretPos <= clampedStart ? caretPos : endOfCandidatePreview
-    show(
-      preedit: candidatePreview,
-      selRange: NSRange(
-        location: clampedStart.utf16Offset(in: candidatePreview),
-        length: candidatePreview.utf16.distance(from: clampedStart, to: candidatePreview.endIndex)
-      ),
-      caretPos: clampedCaret.utf16Offset(in: candidatePreview)
-    )
   }
 }
