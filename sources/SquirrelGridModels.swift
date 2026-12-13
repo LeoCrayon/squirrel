@@ -106,9 +106,94 @@ enum SquirrelGridHitResult: Equatable {
   case none
 }
 
-enum SquirrelGridResizeAnchor {
-  case top
-  case bottom
+enum SquirrelGridResizeTransition: Equatable {
+  case none
+  case preserveInFlight
+  case animate(fromFlippedCardRect: NSRect, overlayStartOffset: NSPoint)
+}
+
+struct SquirrelGridTransitionGeometry: Equatable {
+  let windowFrame: NSRect
+  let needsFinalize: Bool
+  let fromContentRect: NSRect
+  let targetContentRect: NSRect
+  let fromFlippedRect: NSRect
+  let targetFlippedRect: NSRect
+  let overlayStartOffset: NSPoint
+
+  static func contentRect(for screenRect: NSRect, in windowFrame: NSRect) -> NSRect {
+    NSRect(
+      x: screenRect.minX - windowFrame.minX,
+      y: screenRect.minY - windowFrame.minY,
+      width: screenRect.width,
+      height: screenRect.height
+    )
+  }
+
+  static func flippedRect(for screenRect: NSRect, in windowFrame: NSRect) -> NSRect {
+    NSRect(
+      x: screenRect.minX - windowFrame.minX,
+      y: windowFrame.maxY - screenRect.maxY,
+      width: screenRect.width,
+      height: screenRect.height
+    )
+  }
+
+  static func screenRect(fromFlipped flippedRect: NSRect, in windowFrame: NSRect) -> NSRect {
+    NSRect(
+      x: windowFrame.minX + flippedRect.minX,
+      y: windowFrame.maxY - flippedRect.maxY,
+      width: flippedRect.width,
+      height: flippedRect.height
+    )
+  }
+
+  static func canAnimate(
+    from fromCardScreenRect: NSRect,
+    to targetCardScreenRect: NSRect,
+    within screenBounds: NSRect
+  ) -> Bool {
+    guard !fromCardScreenRect.isEmpty, !targetCardScreenRect.isEmpty else { return false }
+    let unionRect = fromCardScreenRect.union(targetCardScreenRect)
+    if !screenBounds.isEmpty {
+      if unionRect.height > screenBounds.height + 64 || unionRect.width > screenBounds.width + 64 {
+        return false
+      }
+    }
+    let horizontalShift = abs(targetCardScreenRect.minX - fromCardScreenRect.minX)
+    let maxHorizontalShift = max(fromCardScreenRect.width, targetCardScreenRect.width) + 200
+    let verticalGap = max(
+      0,
+      max(targetCardScreenRect.minY - fromCardScreenRect.maxY, fromCardScreenRect.minY - targetCardScreenRect.maxY)
+    )
+    return horizontalShift <= maxHorizontalShift && verticalGap <= 400
+  }
+
+  static func make(
+    from fromCardScreenRect: NSRect,
+    to targetCardScreenRect: NSRect,
+    shadowPadding: CGFloat
+  ) -> SquirrelGridTransitionGeometry {
+    let targetWindowFrame = targetCardScreenRect.insetBy(dx: -shadowPadding, dy: -shadowPadding)
+    let unionWindowFrame = fromCardScreenRect.union(targetCardScreenRect).insetBy(dx: -shadowPadding, dy: -shadowPadding)
+    let fromContent = contentRect(for: fromCardScreenRect, in: unionWindowFrame)
+    let targetContent = contentRect(for: targetCardScreenRect, in: unionWindowFrame)
+    let fromFlipped = flippedRect(for: fromCardScreenRect, in: unionWindowFrame)
+    let targetFlipped = flippedRect(for: targetCardScreenRect, in: unionWindowFrame)
+    let overlayStartOffset = NSPoint(
+      x: fromContent.minX - targetContent.minX,
+      y: fromContent.maxY - targetContent.maxY
+    )
+    return SquirrelGridTransitionGeometry(
+      windowFrame: unionWindowFrame,
+      needsFinalize: unionWindowFrame != targetWindowFrame,
+      fromContentRect: fromContent,
+      targetContentRect: targetContent,
+      fromFlippedRect: fromFlipped,
+      targetFlippedRect: targetFlipped,
+      overlayStartOffset: overlayStartOffset
+    )
+  }
 }
 
 struct SquirrelGridCellTransitionSpec {

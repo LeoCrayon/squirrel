@@ -195,4 +195,78 @@ final class SquirrelGridLayoutEngineTests: XCTestCase {
       XCTFail("Expected expandButtonRect")
     }
   }
+
+  func testTransitionGeometryFlipBelowToAboveAndBack() {
+    let pad: CGFloat = 16
+    let belowRect = NSRect(x: 400, y: 60, width: 360, height: 34)
+    let aboveRect = NSRect(x: 400, y: 126, width: 360, height: 190)
+
+    // Expand: below cursor -> above cursor
+    let expandUp = SquirrelGridTransitionGeometry.make(from: belowRect, to: aboveRect, shadowPadding: pad)
+    XCTAssertEqual(expandUp.windowFrame, NSRect(x: 384, y: 44, width: 392, height: 288))
+    XCTAssertTrue(expandUp.needsFinalize)
+    XCTAssertEqual(expandUp.fromContentRect, NSRect(x: 16, y: 16, width: 360, height: 34))
+    XCTAssertEqual(expandUp.targetContentRect, NSRect(x: 16, y: 82, width: 360, height: 190))
+    XCTAssertEqual(expandUp.fromFlippedRect, NSRect(x: 16, y: 238, width: 360, height: 34))
+    XCTAssertEqual(expandUp.targetFlippedRect, NSRect(x: 16, y: 16, width: 360, height: 190))
+    // At t=0, overlay top-left must land on fromContentRect top-left
+    XCTAssertEqual(expandUp.targetContentRect.minX + expandUp.overlayStartOffset.x, expandUp.fromContentRect.minX)
+    XCTAssertEqual(expandUp.targetContentRect.maxY + expandUp.overlayStartOffset.y, expandUp.fromContentRect.maxY)
+    XCTAssertEqual(SquirrelGridTransitionGeometry.screenRect(fromFlipped: expandUp.fromFlippedRect, in: expandUp.windowFrame), belowRect)
+    XCTAssertEqual(SquirrelGridTransitionGeometry.screenRect(fromFlipped: expandUp.targetFlippedRect, in: expandUp.windowFrame), aboveRect)
+
+    // Collapse: above cursor -> below cursor
+    let collapseDown = SquirrelGridTransitionGeometry.make(from: aboveRect, to: belowRect, shadowPadding: pad)
+    XCTAssertEqual(collapseDown.windowFrame, expandUp.windowFrame)
+    XCTAssertTrue(collapseDown.needsFinalize)
+    XCTAssertEqual(collapseDown.fromContentRect, NSRect(x: 16, y: 82, width: 360, height: 190))
+    XCTAssertEqual(collapseDown.targetContentRect, NSRect(x: 16, y: 16, width: 360, height: 34))
+    XCTAssertEqual(collapseDown.fromFlippedRect, NSRect(x: 16, y: 16, width: 360, height: 190))
+    XCTAssertEqual(collapseDown.targetFlippedRect, NSRect(x: 16, y: 238, width: 360, height: 34))
+    XCTAssertEqual(collapseDown.targetContentRect.maxY + collapseDown.overlayStartOffset.y, collapseDown.fromContentRect.maxY)
+    XCTAssertGreaterThan(collapseDown.overlayStartOffset.y, 0)
+  }
+
+  func testTransitionGeometrySameSideGrowAndShrink() {
+    let pad: CGFloat = 16
+    // Below cursor: top edge fixed at y=334
+    let collapsedBelow = NSRect(x: 200, y: 300, width: 320, height: 34)
+    let expandedBelow = NSRect(x: 200, y: 144, width: 320, height: 190)
+
+    let growBelow = SquirrelGridTransitionGeometry.make(from: collapsedBelow, to: expandedBelow, shadowPadding: pad)
+    XCTAssertFalse(growBelow.needsFinalize)
+    XCTAssertEqual(growBelow.fromFlippedRect.minY, pad)
+    XCTAssertEqual(growBelow.targetFlippedRect.minY, pad)
+    XCTAssertEqual(growBelow.overlayStartOffset, .zero)
+
+    let shrinkBelow = SquirrelGridTransitionGeometry.make(from: expandedBelow, to: collapsedBelow, shadowPadding: pad)
+    XCTAssertTrue(shrinkBelow.needsFinalize)
+    // Both flipped rects stay pinned to the top (pad), while non-flipped target sits at the top of contentView
+    XCTAssertEqual(shrinkBelow.fromFlippedRect.minY, pad)
+    XCTAssertEqual(shrinkBelow.targetFlippedRect.minY, pad)
+    XCTAssertEqual(shrinkBelow.targetContentRect.maxY, shrinkBelow.fromContentRect.maxY)
+    XCTAssertEqual(shrinkBelow.overlayStartOffset, .zero)
+
+    // Above cursor: bottom edge fixed at y=126
+    let collapsedAbove = NSRect(x: 200, y: 126, width: 320, height: 34)
+    let expandedAbove = NSRect(x: 200, y: 126, width: 320, height: 190)
+    let growAbove = SquirrelGridTransitionGeometry.make(from: collapsedAbove, to: expandedAbove, shadowPadding: pad)
+    XCTAssertFalse(growAbove.needsFinalize)
+    XCTAssertEqual(growAbove.targetContentRect.maxY + growAbove.overlayStartOffset.y, growAbove.fromContentRect.maxY)
+    XCTAssertEqual(growAbove.overlayStartOffset.y, -156)
+  }
+
+  func testTransitionGeometryCanAnimateBoundsGuard() {
+    let screen = NSRect(x: 0, y: 0, width: 1512, height: 982)
+    let belowRect = NSRect(x: 400, y: 60, width: 360, height: 34)
+    let aboveRect = NSRect(x: 400, y: 126, width: 360, height: 190)
+    XCTAssertTrue(SquirrelGridTransitionGeometry.canAnimate(from: belowRect, to: aboveRect, within: screen))
+
+    // Empty rect rejected
+    XCTAssertFalse(SquirrelGridTransitionGeometry.canAnimate(from: .zero, to: aboveRect, within: screen))
+
+    // Huge cross-screen teleport rejected
+    let farAway = NSRect(x: 1100, y: 700, width: 360, height: 190)
+    XCTAssertFalse(SquirrelGridTransitionGeometry.canAnimate(from: belowRect, to: farAway, within: screen))
+  }
 }

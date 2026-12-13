@@ -34,8 +34,16 @@ private final class SquirrelGridTransitionCellView: NSView {
   }
 }
 
+private func makeGridMaskLayer() -> CALayer {
+  let layer = CALayer()
+  layer.backgroundColor = NSColor.black.cgColor
+  layer.cornerCurve = .continuous
+  return layer
+}
+
 final class SquirrelGridPillView: NSView {
   override var isFlipped: Bool { true }
+  lazy var gridPillMaskLayer = makeGridMaskLayer()
 
   override init(frame frameRect: NSRect) {
     super.init(frame: frameRect)
@@ -53,18 +61,8 @@ final class SquirrelGridOverlayView: NSView {
 
   let drawsHighlightedText: Bool
   var gridLayout: SquirrelGridLayout?
-  lazy var gridTextMaskLayer: CALayer = {
-    let layer = CALayer()
-    layer.backgroundColor = NSColor.black.cgColor
-    layer.cornerCurve = .continuous
-    return layer
-  }()
-  lazy var gridActiveTextMaskLayer: CALayer = {
-    let layer = CALayer()
-    layer.backgroundColor = NSColor.black.cgColor
-    layer.cornerCurve = .continuous
-    return layer
-  }()
+  lazy var gridTextMaskLayer = makeGridMaskLayer()
+  lazy var gridActiveTextMaskLayer = makeGridMaskLayer()
   private var hiddenTransitionGlobalIndices = Set<Int>()
   private var transitionClipView: FlippedClipView?
   private var transitionCleanupWorkItem: DispatchWorkItem?
@@ -221,17 +219,24 @@ struct SquirrelGridAnimationState {
   var lastCompositionID: Int?
   var lastExpanded = false
   var lastViewportTopRow = 0
-  var lastCardSize: NSSize = .zero
   var lastRow0Cells: [SquirrelGridCell] = []
 }
 
 extension SquirrelView {
+  private static let gridOverlaySlideAnimationKey = "gridOverlaySlide"
+
   var isEffectiveAppearanceDark: Bool {
     self.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
   }
 
   func resetGridAnimationState() {
     gridAnimationState = SquirrelGridAnimationState()
+    gridCardClipLayer.removeAnimation(forKey: "position")
+    gridCardClipLayer.removeAnimation(forKey: "bounds")
+    gridShadowLayer.removeAnimation(forKey: "position")
+    gridShadowLayer.removeAnimation(forKey: "bounds")
+    clearOverlaySlideAnimations()
+    clearResizeMasks()
     gridOverlayView.clearCellTransitions()
     gridHighlightOverlayView.clearCellTransitions()
   }
@@ -241,19 +246,40 @@ extension SquirrelView {
     gridLayout = nil
     gridOverlayView.gridLayout = nil
     gridOverlayView.layer?.mask = nil
+    gridActivePillView.layer?.mask = nil
     gridHighlightOverlayView.gridLayout = nil
     gridHighlightOverlayView.layer?.mask = nil
+    clearOverlaySlideAnimations()
     gridRootLayer?.removeFromSuperlayer()
     gridRootLayer = nil
     gridAnimationState.lastCompositionID = nil
-    gridAnimationState.lastCardSize = .zero
     textView.isHidden = false
     gridOverlayView.isHidden = true
     gridActivePillView.isHidden = true
     gridHighlightOverlayView.isHidden = true
   }
 
-  func drawGrid(_ layout: SquirrelGridLayout, resizeAnchor: SquirrelGridResizeAnchor = .top, animateResize: Bool = true) {
+  func currentPresentationCardScreenRect(in windowFrame: NSRect) -> NSRect? {
+    let hasActiveResize = gridCardClipLayer.animation(forKey: "position") != nil
+      || gridCardClipLayer.animation(forKey: "bounds") != nil
+    guard hasActiveResize, let presentation = gridCardClipLayer.presentation() else {
+      return nil
+    }
+    let presFrame = presentation.frame
+    guard !presFrame.isEmpty else { return nil }
+    return SquirrelGridTransitionGeometry.screenRect(fromFlipped: presFrame, in: windowFrame)
+  }
+
+  func finishGridResizeTransition(targetCardRect: NSRect) {
+    let cornerRadius = currentTheme.resolvedGridCornerRadius
+    gridRootLayer?.frame = self.bounds
+    applyBoxRect(targetCardRect, from: nil, to: gridShadowLayer, cornerRadius: cornerRadius, animated: false)
+    applyBoxRect(targetCardRect, from: nil, to: gridCardClipLayer, cornerRadius: cornerRadius, animated: false)
+    clearOverlaySlideAnimations()
+    clearResizeMasks()
+  }
+
+  func drawGrid(_ layout: SquirrelGridLayout, resizeTransition: SquirrelGridResizeTransition = .none) {
     self.gridLayout = layout
     self.gridOverlayView.gridLayout = layout
     self.gridHighlightOverlayView.gridLayout = layout
@@ -261,7 +287,7 @@ extension SquirrelView {
     self.gridOverlayView.isHidden = false
     self.gridOverlayView.clearCellTransitions(redrawImmediately: false)
     self.gridHighlightOverlayView.clearCellTransitions(redrawImmediately: false)
-    updateGridLayers(layout, resizeAnchor: resizeAnchor, animateResize: animateResize)
+    updateGridLayers(layout, resizeTransition: resizeTransition)
     self.gridOverlayView.needsDisplay = true
     self.gridOverlayView.displayIfNeeded()
     if !self.gridHighlightOverlayView.isHidden {
@@ -317,6 +343,45 @@ private extension SquirrelView {
   }
 
   // swiftlint:disable:next function_parameter_count
+  func makeSpringAnimation(
+    keyPath: String,
+    from fromValue: Any,
+    to toValue: Any,
+    stiffness: CGFloat,
+    damping: CGFloat,
+    isAdditive: Bool = false
+  ) -> CASpringAnimation {
+    let spring = CASpringAnimation(keyPath: keyPath)
+    spring.isAdditive = isAdditive
+    spring.fromValue = fromValue
+    spring.toValue = toValue
+    spring.stiffness = stiffness
+    spring.damping = damping
+    spring.mass = 0.85
+    spring.duration = spring.settlingDuration
+    return spring
+  }
+
+  func makeResizeAnimation(
+    keyPath: String,
+    from fromValue: Any,
+    to toValue: Any,
+    useEaseOut: Bool,
+    isAdditive: Bool = false
+  ) -> CABasicAnimation {
+    if useEaseOut {
+      let anim = CABasicAnimation(keyPath: keyPath)
+      anim.isAdditive = isAdditive
+      anim.fromValue = fromValue
+      anim.toValue = toValue
+      anim.duration = 0.22
+      anim.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+      return anim
+    }
+    return makeSpringAnimation(keyPath: keyPath, from: fromValue, to: toValue, stiffness: 420, damping: 32, isAdditive: isAdditive)
+  }
+
+  // swiftlint:disable:next function_parameter_count
   func applyBoxRect(
     _ targetRect: NSRect,
     from fromRect: NSRect?,
@@ -335,43 +400,8 @@ private extension SquirrelView {
     if animated, let fromRect, (fromRect.size != targetRect.size || fromRect.origin != targetRect.origin) {
       let fromBounds = NSRect(origin: .zero, size: fromRect.size)
       let fromPos = NSPoint(x: fromRect.midX, y: fromRect.midY)
-
-      if useEaseOut {
-        let timing = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
-        let posAnim = CABasicAnimation(keyPath: "position")
-        posAnim.fromValue = NSValue(point: fromPos)
-        posAnim.toValue = NSValue(point: targetPos)
-        posAnim.duration = 0.22
-        posAnim.timingFunction = timing
-
-        let boundsAnim = CABasicAnimation(keyPath: "bounds")
-        boundsAnim.fromValue = NSValue(rect: fromBounds)
-        boundsAnim.toValue = NSValue(rect: targetBounds)
-        boundsAnim.duration = 0.22
-        boundsAnim.timingFunction = timing
-
-        layer.add(posAnim, forKey: "position")
-        layer.add(boundsAnim, forKey: "bounds")
-      } else {
-        let springPos = CASpringAnimation(keyPath: "position")
-        springPos.fromValue = NSValue(point: fromPos)
-        springPos.toValue = NSValue(point: targetPos)
-        springPos.stiffness = 420
-        springPos.damping = 32
-        springPos.mass = 0.85
-        springPos.duration = springPos.settlingDuration
-
-        let springBounds = CASpringAnimation(keyPath: "bounds")
-        springBounds.fromValue = NSValue(rect: fromBounds)
-        springBounds.toValue = NSValue(rect: targetBounds)
-        springBounds.stiffness = 420
-        springBounds.damping = 32
-        springBounds.mass = 0.85
-        springBounds.duration = springBounds.settlingDuration
-
-        layer.add(springPos, forKey: "position")
-        layer.add(springBounds, forKey: "bounds")
-      }
+      layer.add(makeResizeAnimation(keyPath: "position", from: NSValue(point: fromPos), to: NSValue(point: targetPos), useEaseOut: useEaseOut), forKey: "position")
+      layer.add(makeResizeAnimation(keyPath: "bounds", from: NSValue(rect: fromBounds), to: NSValue(rect: targetBounds), useEaseOut: useEaseOut), forKey: "bounds")
     } else {
       layer.removeAnimation(forKey: "position")
       layer.removeAnimation(forKey: "bounds")
@@ -389,24 +419,8 @@ private extension SquirrelView {
     layer.position = targetPos
 
     if animated && !fromBounds.isEmpty && (fromBounds.size != targetBounds.size || fromPos != targetPos) {
-      let springPos = CASpringAnimation(keyPath: "position")
-      springPos.fromValue = NSValue(point: fromPos)
-      springPos.toValue = NSValue(point: targetPos)
-      springPos.stiffness = 560
-      springPos.damping = 38
-      springPos.mass = 0.85
-      springPos.duration = springPos.settlingDuration
-
-      let springBounds = CASpringAnimation(keyPath: "bounds")
-      springBounds.fromValue = NSValue(rect: fromBounds)
-      springBounds.toValue = NSValue(rect: targetBounds)
-      springBounds.stiffness = 560
-      springBounds.damping = 38
-      springBounds.mass = 0.85
-      springBounds.duration = springBounds.settlingDuration
-
-      layer.add(springPos, forKey: "position")
-      layer.add(springBounds, forKey: "bounds")
+      layer.add(makeSpringAnimation(keyPath: "position", from: NSValue(point: fromPos), to: NSValue(point: targetPos), stiffness: 560, damping: 38), forKey: "position")
+      layer.add(makeSpringAnimation(keyPath: "bounds", from: NSValue(rect: fromBounds), to: NSValue(rect: targetBounds), stiffness: 560, damping: 38), forKey: "bounds")
     } else {
       layer.removeAnimation(forKey: "position")
       layer.removeAnimation(forKey: "bounds")
@@ -428,33 +442,37 @@ private extension SquirrelView {
     }
   }
 
-  func updateGridLayers(_ layout: SquirrelGridLayout, resizeAnchor: SquirrelGridResizeAnchor, animateResize: Bool) {
+  func clearOverlaySlideAnimations() {
+    for overlayView in [gridOverlayView, gridActivePillView, gridHighlightOverlayView] as [NSView] {
+      overlayView.layer?.removeAnimation(forKey: Self.gridOverlaySlideAnimationKey)
+    }
+  }
+
+  func clearResizeMasks() {
+    for (hostView, maskLayer) in [(gridOverlayView as NSView, gridOverlayView.gridTextMaskLayer), (gridActivePillView as NSView, gridActivePillView.gridPillMaskLayer)] {
+      maskLayer.removeAnimation(forKey: "position")
+      maskLayer.removeAnimation(forKey: "bounds")
+      hostView.layer?.mask = nil
+    }
+  }
+
+  func applyOverlaySlideAnimation(fromOffset: NSPoint, useEaseOut: Bool) {
+    guard abs(fromOffset.x) > 0.5 || abs(fromOffset.y) > 0.5 else {
+      clearOverlaySlideAnimations()
+      return
+    }
+    for overlayView in [gridOverlayView, gridActivePillView, gridHighlightOverlayView] as [NSView] {
+      guard let layer = overlayView.layer else { continue }
+      let anim = makeResizeAnimation(keyPath: "position", from: NSValue(point: fromOffset), to: NSValue(point: .zero), useEaseOut: useEaseOut, isAdditive: true)
+      layer.add(anim, forKey: Self.gridOverlaySlideAnimationKey)
+    }
+  }
+
+  func updateGridLayers(_ layout: SquirrelGridLayout, resizeTransition: SquirrelGridResizeTransition) {
     let theme = currentTheme
     let targetCardRect = NSRect(origin: gridContentOrigin, size: layout.panelSize)
     let shouldAnimate = theme.gridAnimation && (gridAnimationState.lastCompositionID == layout.compositionID)
     let expandChanged = layout.isExpanded != gridAnimationState.lastExpanded
-    let sizeChanged = gridAnimationState.lastCardSize != .zero && gridAnimationState.lastCardSize != layout.panelSize
-    let shouldAnimateResize = shouldAnimate && sizeChanged && animateResize
-
-    var fromCardRect: NSRect?
-    if shouldAnimateResize {
-      switch resizeAnchor {
-      case .top:
-        fromCardRect = NSRect(
-          x: gridContentOrigin.x,
-          y: gridContentOrigin.y,
-          width: gridAnimationState.lastCardSize.width,
-          height: gridAnimationState.lastCardSize.height
-        )
-      case .bottom:
-        fromCardRect = NSRect(
-          x: gridContentOrigin.x,
-          y: gridContentOrigin.y + (layout.panelSize.height - gridAnimationState.lastCardSize.height),
-          width: gridAnimationState.lastCardSize.width,
-          height: gridAnimationState.lastCardSize.height
-        )
-      }
-    }
 
     self.effectiveAppearance.performAsCurrentDrawingAppearance {
       CATransaction.begin()
@@ -462,12 +480,15 @@ private extension SquirrelView {
 
       let root = ensureGridRootLayer()
       root.frame = self.bounds
-      updateGridBackgroundAndMaskLayers(
-        layout: layout,
-        fromCardRect: fromCardRect,
-        targetCardRect: targetCardRect,
-        shouldAnimateResize: shouldAnimateResize
-      )
+      if resizeTransition != .preserveInFlight {
+        var fromCardRect: NSRect?
+        var overlayStartOffset: NSPoint = .zero
+        if case .animate(let fromRect, let startOffset) = resizeTransition, shouldAnimate {
+          fromCardRect = fromRect
+          overlayStartOffset = startOffset
+        }
+        updateGridBackgroundAndMaskLayers(layout: layout, fromCardRect: fromCardRect, targetCardRect: targetCardRect, overlayStartOffset: overlayStartOffset)
+      }
       updateGridPreeditAndHighlightLayers(layout: layout, shouldAnimate: shouldAnimate, expandChanged: expandChanged)
       updateGridChromeLayers(layout: layout, shouldAnimate: shouldAnimate, expandChanged: expandChanged)
 
@@ -481,7 +502,6 @@ private extension SquirrelView {
     gridAnimationState.lastCompositionID = layout.compositionID
     gridAnimationState.lastExpanded = layout.isExpanded
     gridAnimationState.lastViewportTopRow = layout.viewportTopRow
-    gridAnimationState.lastCardSize = layout.panelSize
     gridAnimationState.lastRow0Cells = layout.viewportTopRow == 0 ? (layout.visibleRows.first?.cells ?? []) : []
   }
 
@@ -490,13 +510,14 @@ private extension SquirrelView {
     layout: SquirrelGridLayout,
     fromCardRect: NSRect?,
     targetCardRect: NSRect,
-    shouldAnimateResize: Bool
+    overlayStartOffset: NSPoint
   ) {
     let theme = currentTheme
     let darkAppearance = isEffectiveAppearanceDark
     let bgStyle = theme.resolvedGridBackgroundStyle
     let cardCornerRadius = theme.resolvedGridCornerRadius
     let useSmoothEase = (bgStyle == .glass || bgStyle == .blur)
+    let shouldAnimateResize = (fromCardRect != nil)
 
     switch bgStyle {
     case .glass, .auto:
@@ -536,27 +557,25 @@ private extension SquirrelView {
     if let overlayLayer = gridOverlayView.layer {
       overlayLayer.removeAnimation(forKey: "gridTextFade")
       overlayLayer.opacity = 1.0
-      if shouldAnimateResize {
-        if overlayLayer.mask !== gridOverlayView.gridTextMaskLayer {
-          overlayLayer.mask = gridOverlayView.gridTextMaskLayer
-        }
-        let targetMaskRect = NSRect(origin: .zero, size: layout.panelSize)
-        let fromMaskRect = fromCardRect.map {
-          NSRect(
-            x: $0.minX - gridContentOrigin.x,
-            y: $0.minY - gridContentOrigin.y,
-            width: $0.width,
-            height: $0.height
-          )
-        }
-        applyBoxRect(targetMaskRect, from: fromMaskRect, to: gridOverlayView.gridTextMaskLayer, cornerRadius: cardCornerRadius, animated: true, useEaseOut: useSmoothEase)
-      } else {
-        gridOverlayView.gridTextMaskLayer.removeAnimation(forKey: "position")
-        gridOverlayView.gridTextMaskLayer.removeAnimation(forKey: "bounds")
-        if overlayLayer.mask != nil {
-          overlayLayer.mask = nil
-        }
+    }
+    if let fromCardRect, fromCardRect.size != layout.panelSize {
+      let targetMaskRect = NSRect(origin: .zero, size: layout.panelSize)
+      let fromMaskRect = NSRect(origin: .zero, size: fromCardRect.size)
+      for (hostLayer, maskLayer) in [
+        (gridOverlayView.layer, gridOverlayView.gridTextMaskLayer),
+        (gridActivePillView.layer, gridActivePillView.gridPillMaskLayer)
+      ] {
+        guard let hostLayer else { continue }
+        if hostLayer.mask !== maskLayer { hostLayer.mask = maskLayer }
+        applyBoxRect(targetMaskRect, from: fromMaskRect, to: maskLayer, cornerRadius: cardCornerRadius, animated: true, useEaseOut: useSmoothEase)
       }
+    } else {
+      clearResizeMasks()
+    }
+    if shouldAnimateResize {
+      applyOverlaySlideAnimation(fromOffset: overlayStartOffset, useEaseOut: useSmoothEase)
+    } else {
+      clearOverlaySlideAnimations()
     }
   }
 

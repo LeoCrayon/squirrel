@@ -12,8 +12,8 @@ struct SquirrelGridPanelState {
   var lastCardScreenRect: NSRect = .zero
   var lastWasAboveCursor = false
   var lastCompositionID: Int?
-  var collapseResizeWorkItem: DispatchWorkItem?
-  var activeShrinkTargetSize: NSSize?
+  var transitionFinalizeWorkItem: DispatchWorkItem?
+  var activeTransitionTargetCardScreenRect: NSRect?
   var scrollDelta: CGFloat = 0
   var scrollTime: Date = .distantPast
 }
@@ -68,16 +68,16 @@ extension SquirrelPanel {
 
   // The panel is being hidden: forget everything about the grid that was on screen.
   func resetGridPresentation() {
-    gridPresentation.collapseResizeWorkItem?.cancel()
+    gridPresentation.transitionFinalizeWorkItem?.cancel()
     gridPresentation = SquirrelGridPanelState()
     view.resetGridAnimationState()
   }
 
   // The classic candidate list or a status message takes over the panel.
   func leaveGridPresentation() {
-    gridPresentation.collapseResizeWorkItem?.cancel()
-    gridPresentation.collapseResizeWorkItem = nil
-    gridPresentation.activeShrinkTargetSize = nil
+    gridPresentation.transitionFinalizeWorkItem?.cancel()
+    gridPresentation.transitionFinalizeWorkItem = nil
+    gridPresentation.activeTransitionTargetCardScreenRect = nil
     gridGlassBack?.isHidden = true
     gridBlurBack.isHidden = true
     view.gridActivePillView.isHidden = true
@@ -264,25 +264,28 @@ extension SquirrelPanel {
     let sameComp = (gridPresentation.lastCompositionID == layout.compositionID) && (gridPresentation.lastCardScreenRect != .zero)
     let animate = theme.gridAnimation && sameComp
     let flippedSide = sameComp && (isAboveCursor != gridPresentation.lastWasAboveCursor)
+    let sizeChanged = sameComp && (gridPresentation.lastCardScreenRect.size != layout.panelSize)
     let pad = SquirrelView.gridShadowPadding
     let targetWindowFrame = cardScreenRect.insetBy(dx: -pad, dy: -pad)
-    let resizeAnchor: SquirrelGridResizeAnchor = isAboveCursor ? .bottom : .top
 
-    let keepingInFlightShrink = gridPresentation.collapseResizeWorkItem != nil
+    let keepingInFlightTransition = gridPresentation.transitionFinalizeWorkItem != nil
       && sameComp
-      && !flippedSide
-      && (gridPresentation.activeShrinkTargetSize == layout.panelSize)
-      && (gridPresentation.lastCardScreenRect.origin == cardScreenRect.origin)
-    if !keepingInFlightShrink {
-      gridPresentation.collapseResizeWorkItem?.cancel()
-      gridPresentation.collapseResizeWorkItem = nil
-      gridPresentation.activeShrinkTargetSize = nil
+      && (gridPresentation.activeTransitionTargetCardScreenRect == cardScreenRect)
+    if !keepingInFlightTransition {
+      gridPresentation.transitionFinalizeWorkItem?.cancel()
+      gridPresentation.transitionFinalizeWorkItem = nil
+      gridPresentation.activeTransitionTargetCardScreenRect = nil
     }
 
-    let isShrinking = !keepingInFlightShrink
+    let liveFromCardScreenRect = (!keepingInFlightTransition && animate)
+      ? (view.currentPresentationCardScreenRect(in: self.frame) ?? gridPresentation.lastCardScreenRect)
+      : gridPresentation.lastCardScreenRect
+    let wantsGeometryAnimation = !keepingInFlightTransition
       && animate
-      && !flippedSide
-      && (layout.panelSize.height < gridPresentation.lastCardScreenRect.height)
+      && (sizeChanged || flippedSide)
+      && (liveFromCardScreenRect != cardScreenRect)
+      && SquirrelGridTransitionGeometry.canAnimate(from: liveFromCardScreenRect, to: cardScreenRect, within: boundsRect)
+    let fallbackFlipFade = !keepingInFlightTransition && animate && flippedSide && !wantsGeometryAnimation
 
     if self.hasShadow {
       self.hasShadow = false
@@ -292,67 +295,64 @@ extension SquirrelPanel {
     }
 
     let activeBack = configureGridBackdrop(theme: theme, targetAppearance: targetAppearance)
-    let sizeChanged = sameComp && (gridPresentation.lastCardScreenRect.size != layout.panelSize)
     var pendingBackEndFrame: NSRect?
 
     CATransaction.begin()
     CATransaction.setDisableActions(true)
 
-    let targetBackFrame: NSRect
-    let activeBoundsHeight: CGFloat
-    if keepingInFlightShrink {
+    if keepingInFlightTransition {
       let curBounds = NSRect(origin: .zero, size: self.frame.size)
-      let overlayY = isAboveCursor ? pad : (curBounds.height - pad - layout.panelSize.height)
-      view.gridContentOrigin = NSPoint(x: pad, y: overlayY)
-      applyGridContainerGeometry(windowBounds: curBounds, overlayOrigin: NSPoint(x: pad, y: overlayY), overlaySize: layout.panelSize)
-      activeBoundsHeight = curBounds.height
-      targetBackFrame = NSRect(x: pad, y: overlayY, width: layout.panelSize.width, height: layout.panelSize.height)
-      view.drawGrid(layout, resizeAnchor: resizeAnchor, animateResize: false)
-    } else if isShrinking {
-      let tempHeight = max(targetWindowFrame.height, self.frame.height)
-      let tempWidth = max(targetWindowFrame.width, self.frame.width)
-      let tempY = isAboveCursor ? targetWindowFrame.minY : (targetWindowFrame.maxY - tempHeight)
-      let tempWindowFrame = NSRect(x: targetWindowFrame.minX, y: tempY, width: tempWidth, height: tempHeight)
-      if self.frame != tempWindowFrame {
-        self.setFrame(tempWindowFrame, display: false)
+      let targetContentRect = SquirrelGridTransitionGeometry.contentRect(for: cardScreenRect, in: self.frame)
+      let targetFlippedRect = SquirrelGridTransitionGeometry.flippedRect(for: cardScreenRect, in: self.frame)
+      view.gridContentOrigin = targetFlippedRect.origin
+      applyGridContainerGeometry(windowBounds: curBounds, overlayOrigin: targetContentRect.origin, overlaySize: layout.panelSize)
+      view.drawGrid(layout, resizeTransition: .preserveInFlight)
+    } else if wantsGeometryAnimation {
+      let transition = SquirrelGridTransitionGeometry.make(
+        from: liveFromCardScreenRect,
+        to: cardScreenRect,
+        shadowPadding: pad
+      )
+      if self.frame != transition.windowFrame {
+        self.setFrame(transition.windowFrame, display: false)
       }
-      let tempBounds = NSRect(origin: .zero, size: tempWindowFrame.size)
-      let overlayY = isAboveCursor ? pad : (tempBounds.height - pad - layout.panelSize.height)
-      view.gridContentOrigin = NSPoint(x: pad, y: overlayY)
-      applyGridContainerGeometry(windowBounds: tempBounds, overlayOrigin: NSPoint(x: pad, y: overlayY), overlaySize: layout.panelSize)
-      activeBoundsHeight = tempBounds.height
-      targetBackFrame = NSRect(x: pad, y: overlayY, width: layout.panelSize.width, height: layout.panelSize.height)
-      view.drawGrid(layout, resizeAnchor: resizeAnchor, animateResize: true)
-
-      gridPresentation.activeShrinkTargetSize = layout.panelSize
-      let workItem = DispatchWorkItem { [weak self] in
-        guard let self, self.view.gridLayout?.compositionID == layout.compositionID else { return }
-        self.finalizeShrinkWindowFrame(targetWindowFrame: targetWindowFrame, layout: layout, activeBack: activeBack, pad: pad)
+      let activeBounds = NSRect(origin: .zero, size: transition.windowFrame.size)
+      view.gridContentOrigin = transition.targetFlippedRect.origin
+      applyGridContainerGeometry(windowBounds: activeBounds, overlayOrigin: transition.targetContentRect.origin, overlaySize: layout.panelSize)
+      view.drawGrid(
+        layout,
+        resizeTransition: .animate(
+          fromFlippedCardRect: transition.fromFlippedRect,
+          overlayStartOffset: transition.overlayStartOffset
+        )
+      )
+      if let activeBack {
+        resetBackdropFrame(activeBack, to: transition.fromContentRect)
+        pendingBackEndFrame = transition.targetContentRect
       }
-      gridPresentation.collapseResizeWorkItem = workItem
-      DispatchQueue.main.asyncAfter(deadline: .now() + 0.28, execute: workItem)
+      if transition.needsFinalize {
+        gridPresentation.activeTransitionTargetCardScreenRect = cardScreenRect
+        let finalizeDelay: TimeInterval = theme.resolvedGridBackgroundStyle == .solid ? 0.38 : 0.28
+        let workItem = DispatchWorkItem { [weak self] in
+          guard let self,
+                self.view.gridLayout?.compositionID == layout.compositionID,
+                self.gridPresentation.activeTransitionTargetCardScreenRect == cardScreenRect else { return }
+          self.finalizeTransitionWindowFrame(targetWindowFrame: targetWindowFrame, layout: layout, activeBack: activeBack, pad: pad)
+        }
+        gridPresentation.transitionFinalizeWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + finalizeDelay, execute: workItem)
+      }
     } else {
       view.gridContentOrigin = NSPoint(x: pad, y: pad)
       if self.frame != targetWindowFrame {
         self.setFrame(targetWindowFrame, display: false)
       }
       let targetBounds = NSRect(origin: .zero, size: targetWindowFrame.size)
-      applyGridContainerGeometry(windowBounds: targetBounds, overlayOrigin: NSPoint(x: pad, y: pad), overlaySize: layout.panelSize)
-      activeBoundsHeight = targetBounds.height
-      targetBackFrame = NSRect(x: pad, y: pad, width: layout.panelSize.width, height: layout.panelSize.height)
-      view.drawGrid(layout, resizeAnchor: resizeAnchor, animateResize: !flippedSide)
-    }
-
-    if let activeBack, !keepingInFlightShrink {
-      if animate && sizeChanged && !flippedSide {
-        let fromY = resizeAnchor == .top
-          ? (activeBoundsHeight - pad - gridPresentation.lastCardScreenRect.height)
-          : pad
-        let fromBackFrame = NSRect(x: pad, y: fromY, width: gridPresentation.lastCardScreenRect.width, height: gridPresentation.lastCardScreenRect.height)
-        activeBack.frame = fromBackFrame
-        pendingBackEndFrame = targetBackFrame
-      } else if activeBack.frame != targetBackFrame {
-        activeBack.frame = targetBackFrame
+      let targetBackFrame = NSRect(x: pad, y: pad, width: layout.panelSize.width, height: layout.panelSize.height)
+      applyGridContainerGeometry(windowBounds: targetBounds, overlayOrigin: targetBackFrame.origin, overlaySize: layout.panelSize)
+      view.drawGrid(layout, resizeTransition: .none)
+      if let activeBack, activeBack.frame != targetBackFrame {
+        resetBackdropFrame(activeBack, to: targetBackFrame)
       }
     }
 
@@ -366,7 +366,7 @@ extension SquirrelPanel {
       }
     }
 
-    if animate && flippedSide {
+    if fallbackFlipFade {
       self.alphaValue = 0
       if !self.isVisible {
         orderFront(nil)
@@ -489,7 +489,19 @@ private extension SquirrelPanel {
     }
   }
 
-  func finalizeShrinkWindowFrame(
+  func resetBackdropFrame(_ activeBack: NSView, to frame: NSRect) {
+    activeBack.layer?.removeAllAnimations()
+    NSAnimationContext.runAnimationGroup { ctx in
+      ctx.duration = 0
+      ctx.allowsImplicitAnimation = false
+      activeBack.animator().frame = frame
+    }
+    if activeBack.frame != frame {
+      activeBack.frame = frame
+    }
+  }
+
+  func finalizeTransitionWindowFrame(
     targetWindowFrame: NSRect,
     layout: SquirrelGridLayout,
     activeBack: NSView?,
@@ -497,19 +509,19 @@ private extension SquirrelPanel {
   ) {
     CATransaction.begin()
     CATransaction.setDisableActions(true)
-    gridPresentation.activeShrinkTargetSize = nil
-    gridPresentation.collapseResizeWorkItem = nil
-    view.gridContentOrigin = NSPoint(x: pad, y: pad)
+    gridPresentation.activeTransitionTargetCardScreenRect = nil
+    gridPresentation.transitionFinalizeWorkItem = nil
+    let finalBounds = NSRect(origin: .zero, size: targetWindowFrame.size)
+    let finalCardRect = NSRect(x: pad, y: pad, width: layout.panelSize.width, height: layout.panelSize.height)
+    view.gridContentOrigin = finalCardRect.origin
     if self.frame != targetWindowFrame {
       self.setFrame(targetWindowFrame, display: false)
     }
-    let finalBounds = NSRect(origin: .zero, size: targetWindowFrame.size)
-    applyGridContainerGeometry(windowBounds: finalBounds, overlayOrigin: NSPoint(x: pad, y: pad), overlaySize: layout.panelSize)
-    let finalOverlayFrame = NSRect(origin: NSPoint(x: pad, y: pad), size: layout.panelSize)
-    if let activeBack, !activeBack.isHidden, activeBack.frame != finalOverlayFrame {
-      activeBack.frame = finalOverlayFrame
+    applyGridContainerGeometry(windowBounds: finalBounds, overlayOrigin: finalCardRect.origin, overlaySize: layout.panelSize)
+    if let activeBack, !activeBack.isHidden, activeBack.frame != finalCardRect {
+      resetBackdropFrame(activeBack, to: finalCardRect)
     }
-    self.view.gridOverlayView.layer?.mask = nil
+    view.finishGridResizeTransition(targetCardRect: finalCardRect)
     CATransaction.commit()
   }
 
