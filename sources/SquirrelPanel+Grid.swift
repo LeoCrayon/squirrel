@@ -88,7 +88,7 @@ extension SquirrelPanel {
   // The slot whose label ("8") is used when measuring reference cell widths.
   static let gridReferenceLabelSlot = 7
 
-  struct GridMetrics {
+  struct GridLayoutMetrics {
     let maxRowWidth: CGFloat
     let outerPadX: CGFloat
     let outerPadY: CGFloat
@@ -99,11 +99,34 @@ extension SquirrelPanel {
     let rowBorderInsetX: CGFloat
     let rowBorderInsetY: CGFloat
     let chevronSlotWidth: CGFloat
+  }
+
+  struct GridPackMetrics {
+    let layout: GridLayoutMetrics
     let unitRefWidth: CGFloat
     let targetGridWidth: CGFloat
   }
 
-  func gridMetrics(isExpanded: Bool, selectLabels: [String]) -> GridMetrics {
+  func gridMeasureSignature(selectLabels: [String]) -> SquirrelGridMeasureSignature {
+    currentScreen()
+    let theme = view.currentTheme
+    return SquirrelGridMeasureSignature(
+      selectLabels: selectLabels,
+      candidateFormat: theme.candidateFormat,
+      fontName: theme.font.fontName,
+      fontSize: theme.font.pointSize,
+      labelFontName: theme.labelFont.fontName,
+      labelFontSize: theme.labelFont.pointSize,
+      commentFontName: theme.commentFont.fontName,
+      commentFontSize: theme.commentFont.pointSize,
+      gridWidth: theme.gridWidth,
+      screenWidth: screenRect.width,
+      borderWidth: theme.borderWidth,
+      gridRowStyle: theme.gridRowStyle
+    )
+  }
+
+  func gridLayoutMetrics(isExpanded: Bool) -> GridLayoutMetrics {
     currentScreen()
     let theme = view.currentTheme
     let outerPadX: CGFloat = max(3, theme.borderWidth > 0 ? min(theme.borderWidth + 2, 5) : 4)
@@ -116,7 +139,23 @@ extension SquirrelPanel {
     let rowBorderInsetY: CGFloat = (isExpanded && theme.gridRowStyle == .border) ? 1.5 : 0
     let chevronSlotWidth: CGFloat = 20
     let maxRowWidth = max(240, screenRect.width * 0.85 - outerPadX * 2 - chevronSlotWidth - rowBorderInsetX * 2)
+    return GridLayoutMetrics(
+      maxRowWidth: maxRowWidth,
+      outerPadX: outerPadX,
+      outerPadY: outerPadY,
+      cellPadX: cellPadX,
+      cellPadY: cellPadY,
+      colGap: colGap,
+      rowGap: rowGap,
+      rowBorderInsetX: rowBorderInsetX,
+      rowBorderInsetY: rowBorderInsetY,
+      chevronSlotWidth: chevronSlotWidth
+    )
+  }
 
+  func gridPackMetrics(isExpanded: Bool, selectLabels: [String]) -> GridPackMetrics {
+    let layout = gridLayoutMetrics(isExpanded: isExpanded)
+    let theme = view.currentTheme
     let formatContext = SquirrelGridLayoutEngine.CellFormatContext(
       selectLabels: selectLabels,
       theme: theme,
@@ -129,7 +168,7 @@ extension SquirrelPanel {
       isHighlighted: false,
       context: formatContext
     )
-    let singleCharRefW = ceil(singleCharSample.size().width) + cellPadX * 2
+    let singleCharRefW = ceil(singleCharSample.size().width) + layout.cellPadX * 2
     let twoCharSample = SquirrelGridLayoutEngine.formatCell(
       candidate: SquirrelGridCandidate(globalIndex: -1, text: "设定", comment: ""),
       slot: Self.gridReferenceLabelSlot,
@@ -137,36 +176,28 @@ extension SquirrelPanel {
       isHighlighted: false,
       context: formatContext
     )
-    let unitRefWidth = ceil(twoCharSample.size().width) + cellPadX * 2
+    let unitRefWidth = ceil(twoCharSample.size().width) + layout.cellPadX * 2
 
-    let defaultTargetWidth = singleCharRefW * 9 + colGap * 8
+    let defaultTargetWidth = singleCharRefW * 9 + layout.colGap * 8
     let targetGridWidth: CGFloat
     if theme.gridWidth > 0 {
-      let requestedContentWidth = theme.gridWidth - outerPadX * 2 - chevronSlotWidth - rowBorderInsetX * 2
-      targetGridWidth = min(maxRowWidth, max(unitRefWidth * 2 + colGap, requestedContentWidth))
+      let requestedContentWidth = theme.gridWidth - layout.outerPadX * 2 - layout.chevronSlotWidth - layout.rowBorderInsetX * 2
+      targetGridWidth = min(layout.maxRowWidth, max(unitRefWidth * 2 + layout.colGap, requestedContentWidth))
     } else {
-      targetGridWidth = min(maxRowWidth, defaultTargetWidth)
+      targetGridWidth = min(layout.maxRowWidth, defaultTargetWidth)
     }
 
-    return GridMetrics(
-      maxRowWidth: maxRowWidth,
-      outerPadX: outerPadX,
-      outerPadY: outerPadY,
-      cellPadX: cellPadX,
-      cellPadY: cellPadY,
-      colGap: colGap,
-      rowGap: rowGap,
-      rowBorderInsetX: rowBorderInsetX,
-      rowBorderInsetY: rowBorderInsetY,
-      chevronSlotWidth: chevronSlotWidth,
+    return GridPackMetrics(
+      layout: layout,
       unitRefWidth: unitRefWidth,
       targetGridWidth: targetGridWidth
     )
   }
 
-  func packGridRows(state: SquirrelGridState, maxColumns: Int) -> SquirrelGridPackedRows {
+  func packGridRows(state: inout SquirrelGridState, maxColumns: Int) -> SquirrelGridPackedRows {
     let theme = view.currentTheme
-    let metrics = gridMetrics(isExpanded: state.isExpanded, selectLabels: state.selectLabels)
+    let packMetrics = gridPackMetrics(isExpanded: state.isExpanded, selectLabels: state.selectLabels)
+    let layoutMetrics = packMetrics.layout
     let formatContext = SquirrelGridLayoutEngine.CellFormatContext(
       selectLabels: state.selectLabels,
       theme: theme,
@@ -176,41 +207,43 @@ extension SquirrelPanel {
       maxColumns: maxColumns,
       expandedColumns: theme.gridExpandedColumns,
       isExpanded: state.isExpanded,
-      targetGridWidth: metrics.targetGridWidth,
-      maxRowWidth: metrics.maxRowWidth,
-      unitRefWidth: metrics.unitRefWidth,
-      colGap: metrics.colGap
+      targetGridWidth: packMetrics.targetGridWidth,
+      maxRowWidth: layoutMetrics.maxRowWidth,
+      unitRefWidth: packMetrics.unitRefWidth,
+      colGap: layoutMetrics.colGap
     )
-    // packRows() asks for the same cell more than once, and measuring text is the expensive part.
-    struct WidthKey: Hashable {
-      let globalIndex: Int
-      let slot: Int
-    }
-    var textWidths = [WidthKey: CGFloat]()
+    // Reuse measured widths across lazy-loaded candidate batches so repacking stays O(delta N).
     func textWidth(of cand: SquirrelGridCandidate, slot: Int) -> CGFloat {
-      let key = WidthKey(globalIndex: cand.globalIndex, slot: slot)
-      if let width = textWidths[key] {
+      let effectiveSlot = formatContext.hasLabelPlaceholder ? slot : 0
+      let key = SquirrelGridWidthKey(globalIndex: cand.globalIndex, slot: effectiveSlot)
+      if let width = state.cellWidthCache[key] {
         return width
       }
       let width = SquirrelGridLayoutEngine.formatCell(
         candidate: cand,
-        slot: slot,
+        slot: effectiveSlot,
         showLabel: true,
         isHighlighted: false,
         context: formatContext
       ).size().width
-      textWidths[key] = width
+      state.cellWidthCache[key] = width
       return width
     }
     return SquirrelGridLayoutEngine.packRows(candidates: state.candidates, config: packConfig) { cand, slot in
-      // Also measure with the reference label, so that a cell is never narrower than in its sample slot.
-      ceil(max(textWidth(of: cand, slot: slot), textWidth(of: cand, slot: Self.gridReferenceLabelSlot))) + metrics.cellPadX * 2
+      let measuredWidth: CGFloat
+      if formatContext.hasLabelPlaceholder {
+        // Also measure with the reference label, so that a cell is never narrower than in its sample slot.
+        measuredWidth = max(textWidth(of: cand, slot: slot), textWidth(of: cand, slot: Self.gridReferenceLabelSlot))
+      } else {
+        measuredWidth = textWidth(of: cand, slot: 0)
+      }
+      return ceil(measuredWidth) + layoutMetrics.cellPadX * 2
     }
   }
 
   func buildGridLayout(packed: SquirrelGridPackedRows, state: SquirrelGridState) -> SquirrelGridLayout {
     let theme = view.currentTheme
-    let metrics = gridMetrics(isExpanded: state.isExpanded, selectLabels: state.selectLabels)
+    let metrics = gridLayoutMetrics(isExpanded: state.isExpanded)
     let input = SquirrelGridLayoutBuildInput(
       compositionID: state.compositionID,
       preedit: state.panelPreedit,
@@ -234,6 +267,10 @@ extension SquirrelPanel {
       chevronSlotWidth: metrics.chevronSlotWidth
     )
     return SquirrelGridLayoutEngine.buildLayout(packed: packed, input: input)
+  }
+
+  func updateGridHover(globalIndex: Int?) {
+    view.updateGridHover(globalIndex: globalIndex)
   }
 
   // swiftlint:disable:next cyclomatic_complexity
@@ -330,18 +367,23 @@ extension SquirrelPanel {
         resetBackdropFrame(activeBack, to: transition.fromContentRect)
         pendingBackEndFrame = transition.targetContentRect
       }
-      if transition.needsFinalize {
-        gridPresentation.activeTransitionTargetCardScreenRect = cardScreenRect
-        let finalizeDelay: TimeInterval = theme.resolvedGridBackgroundStyle == .solid ? 0.38 : 0.28
-        let workItem = DispatchWorkItem { [weak self] in
-          guard let self,
-                self.view.gridLayout?.compositionID == layout.compositionID,
-                self.gridPresentation.activeTransitionTargetCardScreenRect == cardScreenRect else { return }
-          self.finalizeTransitionWindowFrame(targetWindowFrame: targetWindowFrame, layout: layout, activeBack: activeBack, pad: pad)
-        }
-        gridPresentation.transitionFinalizeWorkItem = workItem
-        DispatchQueue.main.asyncAfter(deadline: .now() + finalizeDelay, execute: workItem)
+      gridPresentation.activeTransitionTargetCardScreenRect = cardScreenRect
+      let finalizeDelay: TimeInterval = theme.resolvedGridBackgroundStyle == .solid ? 0.38 : 0.28
+      let needsWindowResize = transition.needsFinalize
+      let workItem = DispatchWorkItem { [weak self] in
+        guard let self,
+              self.view.gridLayout?.compositionID == layout.compositionID,
+              self.gridPresentation.activeTransitionTargetCardScreenRect == cardScreenRect else { return }
+        self.finalizeTransitionWindowFrame(
+          targetWindowFrame: targetWindowFrame,
+          needsWindowResize: needsWindowResize,
+          layout: layout,
+          activeBack: activeBack,
+          pad: pad
+        )
       }
+      gridPresentation.transitionFinalizeWorkItem = workItem
+      DispatchQueue.main.asyncAfter(deadline: .now() + finalizeDelay, execute: workItem)
     } else {
       view.gridContentOrigin = NSPoint(x: pad, y: pad)
       if self.frame != targetWindowFrame {
@@ -503,6 +545,7 @@ private extension SquirrelPanel {
 
   func finalizeTransitionWindowFrame(
     targetWindowFrame: NSRect,
+    needsWindowResize: Bool,
     layout: SquirrelGridLayout,
     activeBack: NSView?,
     pad: CGFloat
@@ -511,15 +554,17 @@ private extension SquirrelPanel {
     CATransaction.setDisableActions(true)
     gridPresentation.activeTransitionTargetCardScreenRect = nil
     gridPresentation.transitionFinalizeWorkItem = nil
-    let finalBounds = NSRect(origin: .zero, size: targetWindowFrame.size)
     let finalCardRect = NSRect(x: pad, y: pad, width: layout.panelSize.width, height: layout.panelSize.height)
-    view.gridContentOrigin = finalCardRect.origin
-    if self.frame != targetWindowFrame {
-      self.setFrame(targetWindowFrame, display: false)
-    }
-    applyGridContainerGeometry(windowBounds: finalBounds, overlayOrigin: finalCardRect.origin, overlaySize: layout.panelSize)
-    if let activeBack, !activeBack.isHidden, activeBack.frame != finalCardRect {
-      resetBackdropFrame(activeBack, to: finalCardRect)
+    if needsWindowResize {
+      let finalBounds = NSRect(origin: .zero, size: targetWindowFrame.size)
+      view.gridContentOrigin = finalCardRect.origin
+      if self.frame != targetWindowFrame {
+        self.setFrame(targetWindowFrame, display: false)
+      }
+      applyGridContainerGeometry(windowBounds: finalBounds, overlayOrigin: finalCardRect.origin, overlaySize: layout.panelSize)
+      if let activeBack, !activeBack.isHidden, activeBack.frame != finalCardRect {
+        resetBackdropFrame(activeBack, to: finalCardRect)
+      }
     }
     view.finishGridResizeTransition(targetCardRect: finalCardRect)
     CATransaction.commit()

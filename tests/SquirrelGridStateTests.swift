@@ -289,4 +289,32 @@ final class SquirrelGridStateTests: XCTestCase {
       .collapse
     )
   }
+
+  func testCandidatesMatchCurrentPageDetectsShrunkLastPage() {
+    var state = SquirrelGridState()
+    state.candidates = (0..<6).map { SquirrelGridCandidate(globalIndex: $0, text: "词\($0)", comment: "") }
+    state.cellWidthCache[SquirrelGridWidthKey(globalIndex: 0, slot: 0)] = 42
+
+    let prefix = Array(state.candidates.prefix(3))
+    XCTAssertTrue(state.candidatesMatchCurrentPage(prefix, pageStart: 0, isLastPage: false))
+    XCTAssertFalse(state.candidatesMatchCurrentPage(prefix, pageStart: 0, isLastPage: true))
+    XCTAssertTrue(state.candidatesMatchCurrentPage(state.candidates, pageStart: 0, isLastPage: true))
+
+    state.invalidateCandidates(preservingExpanded: true)
+    XCTAssertTrue(state.cellWidthCache.isEmpty)
+  }
+
+  func testSelectCandidateUpdatesSelectionAndViewport() {
+    var state = SquirrelGridState()
+    state.isExpanded = true
+    let rows = makeRows(Array(repeating: 3, count: 8))
+
+    XCTAssertTrue(state.selectCandidate(globalIndex: 17, in: rows, visibleRows: 4, topMargin: 1, bottomMargin: 1))
+    XCTAssertEqual(state.activeRow, 5)
+    XCTAssertEqual(state.activeCellIndex, 2)
+    XCTAssertEqual(state.viewportTopRow, 3)
+    XCTAssertNotNil(state.preferredCenterX)
+
+    XCTAssertFalse(state.selectCandidate(globalIndex: 999, in: rows, visibleRows: 4, topMargin: 1, bottomMargin: 1))
+  }
 }

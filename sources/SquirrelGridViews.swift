@@ -231,10 +231,12 @@ extension SquirrelView {
 
   func resetGridAnimationState() {
     gridAnimationState = SquirrelGridAnimationState()
-    gridCardClipLayer.removeAnimation(forKey: "position")
-    gridCardClipLayer.removeAnimation(forKey: "bounds")
-    gridShadowLayer.removeAnimation(forKey: "position")
-    gridShadowLayer.removeAnimation(forKey: "bounds")
+    if gridLayers.root != nil {
+      gridLayers.cardClip.removeAnimation(forKey: "position")
+      gridLayers.cardClip.removeAnimation(forKey: "bounds")
+      gridLayers.shadow.removeAnimation(forKey: "position")
+      gridLayers.shadow.removeAnimation(forKey: "bounds")
+    }
     clearOverlaySlideAnimations()
     clearResizeMasks()
     gridOverlayView.clearCellTransitions()
@@ -250,8 +252,8 @@ extension SquirrelView {
     gridHighlightOverlayView.gridLayout = nil
     gridHighlightOverlayView.layer?.mask = nil
     clearOverlaySlideAnimations()
-    gridRootLayer?.removeFromSuperlayer()
-    gridRootLayer = nil
+    gridLayers.root?.removeFromSuperlayer()
+    gridLayers.root = nil
     gridAnimationState.lastCompositionID = nil
     textView.isHidden = false
     gridOverlayView.isHidden = true
@@ -260,9 +262,10 @@ extension SquirrelView {
   }
 
   func currentPresentationCardScreenRect(in windowFrame: NSRect) -> NSRect? {
-    let hasActiveResize = gridCardClipLayer.animation(forKey: "position") != nil
-      || gridCardClipLayer.animation(forKey: "bounds") != nil
-    guard hasActiveResize, let presentation = gridCardClipLayer.presentation() else {
+    guard gridLayers.root != nil else { return nil }
+    let hasActiveResize = gridLayers.cardClip.animation(forKey: "position") != nil
+      || gridLayers.cardClip.animation(forKey: "bounds") != nil
+    guard hasActiveResize, let presentation = gridLayers.cardClip.presentation() else {
       return nil
     }
     let presFrame = presentation.frame
@@ -272,11 +275,30 @@ extension SquirrelView {
 
   func finishGridResizeTransition(targetCardRect: NSRect) {
     let cornerRadius = currentTheme.resolvedGridCornerRadius
-    gridRootLayer?.frame = self.bounds
-    applyBoxRect(targetCardRect, from: nil, to: gridShadowLayer, cornerRadius: cornerRadius, animated: false)
-    applyBoxRect(targetCardRect, from: nil, to: gridCardClipLayer, cornerRadius: cornerRadius, animated: false)
+    gridLayers.root?.frame = self.bounds
+    applyBoxRect(targetCardRect, from: nil, to: gridLayers.shadow, cornerRadius: cornerRadius, animated: false)
+    applyBoxRect(targetCardRect, from: nil, to: gridLayers.cardClip, cornerRadius: cornerRadius, animated: false)
     clearOverlaySlideAnimations()
     clearResizeMasks()
+  }
+
+  func updateGridHover(globalIndex: Int?) {
+    guard let layout = gridLayout, gridLayers.root != nil else { return }
+    let hoverRect: NSRect? = globalIndex.flatMap { targetIndex in
+      for row in layout.visibleRows {
+        if let cell = row.cells.first(where: { $0.globalIndex == targetIndex }) {
+          return cell.frame
+        }
+      }
+      return nil
+    }
+    let shouldAnimate = currentTheme.gridAnimation && (gridAnimationState.lastCompositionID == layout.compositionID)
+    self.effectiveAppearance.performAsCurrentDrawingAppearance {
+      CATransaction.begin()
+      CATransaction.setDisableActions(true)
+      applyGridHoverLayer(hoverRect: hoverRect, activeCellRect: layout.activeCellRect, animated: shouldAnimate)
+      CATransaction.commit()
+    }
   }
 
   func drawGrid(_ layout: SquirrelGridLayout, resizeTransition: SquirrelGridResizeTransition = .none) {
@@ -304,41 +326,34 @@ extension SquirrelView {
 
 private extension SquirrelView {
   func ensureGridRootLayer() -> CALayer {
-    if let existing = gridRootLayer {
+    let layers = gridLayers
+    if let existing = layers.root {
       return existing
     }
     self.layer?.sublayers = nil
     let root = CALayer()
-    gridShadowLayer.cornerCurve = .continuous
-    gridShadowLayer.masksToBounds = false
-    gridShadowLayer.shadowColor = NSColor.black.cgColor
-    gridShadowLayer.shadowRadius = 10
-    gridShadowLayer.shadowOffset = CGSize(width: 0, height: 3)
+    for layer in [layers.shadow, layers.cardClip, layers.hover, layers.activeCell, layers.fallbackActiveCell, layers.activeRowBorder] {
+      layer.cornerCurve = .continuous
+    }
+    layers.shadow.masksToBounds = false
+    layers.shadow.shadowColor = NSColor.black.cgColor
+    layers.shadow.shadowRadius = 10
+    layers.shadow.shadowOffset = CGSize(width: 0, height: 3)
+    layers.cardClip.masksToBounds = true
+    layers.activeRowBorder.backgroundColor = nil
+    layers.activeRowBorder.borderWidth = 1.5
+    layers.chevron.fillColor = nil
+    layers.chevron.lineCap = .round
+    layers.chevron.lineJoin = .round
+    layers.chevron.lineWidth = 1.4
 
-    gridCardClipLayer.cornerCurve = .continuous
-    gridCardClipLayer.masksToBounds = true
-    gridHoverLayer.cornerCurve = .continuous
-    gridActiveCellLayer.cornerCurve = .continuous
-    gridFallbackActiveCellLayer.cornerCurve = .continuous
-    gridActiveRowBorderLayer.cornerCurve = .continuous
-    gridActiveRowBorderLayer.backgroundColor = nil
-    gridActiveRowBorderLayer.borderWidth = 1.5
-    gridChevronLayer.fillColor = nil
-    gridChevronLayer.lineCap = .round
-    gridChevronLayer.lineJoin = .round
-    gridChevronLayer.lineWidth = 1.4
-
-    gridCardClipLayer.addSublayer(gridPreeditBgLayer)
-    gridCardClipLayer.addSublayer(gridPreeditHighlightLayer)
-    gridCardClipLayer.addSublayer(gridActiveRowBorderLayer)
-    gridCardClipLayer.addSublayer(gridHoverLayer)
-    gridCardClipLayer.addSublayer(gridFallbackActiveCellLayer)
-    gridCardClipLayer.addSublayer(gridDividerLayer)
-    gridCardClipLayer.addSublayer(gridChevronLayer)
-    root.addSublayer(gridShadowLayer)
-    root.addSublayer(gridCardClipLayer)
+    for sub in [layers.preeditBg, layers.preeditHighlight, layers.activeRowBorder, layers.hover, layers.fallbackActiveCell, layers.divider, layers.chevron] {
+      layers.cardClip.addSublayer(sub)
+    }
+    root.addSublayer(layers.shadow)
+    root.addSublayer(layers.cardClip)
     self.layer?.addSublayer(root)
-    gridRootLayer = root
+    layers.root = root
     return root
   }
 
@@ -513,6 +528,7 @@ private extension SquirrelView {
     overlayStartOffset: NSPoint
   ) {
     let theme = currentTheme
+    let layers = gridLayers
     let darkAppearance = isEffectiveAppearanceDark
     let bgStyle = theme.resolvedGridBackgroundStyle
     let cardCornerRadius = theme.resolvedGridCornerRadius
@@ -521,38 +537,36 @@ private extension SquirrelView {
 
     switch bgStyle {
     case .glass, .auto:
-      gridShadowLayer.isHidden = true
-      gridShadowLayer.removeAnimation(forKey: "position")
-      gridShadowLayer.removeAnimation(forKey: "bounds")
-      gridCardClipLayer.backgroundColor = nil
-      gridCardClipLayer.borderWidth = 0
+      layers.shadow.isHidden = true
+      layers.shadow.removeAnimation(forKey: "position")
+      layers.shadow.removeAnimation(forKey: "bounds")
+      layers.cardClip.backgroundColor = nil
+      layers.cardClip.borderWidth = 0
     case .blur:
-      gridShadowLayer.isHidden = false
-      gridShadowLayer.backgroundColor = NSColor.clear.cgColor
-      gridShadowLayer.shadowOpacity = 0
-      applyBoxRect(targetCardRect, from: fromCardRect, to: gridShadowLayer, cornerRadius: cardCornerRadius, animated: shouldAnimateResize, useEaseOut: useSmoothEase)
+      layers.shadow.isHidden = false
+      layers.shadow.backgroundColor = NSColor.clear.cgColor
+      layers.shadow.shadowOpacity = 0
+      applyBoxRect(targetCardRect, from: fromCardRect, to: layers.shadow, cornerRadius: cardCornerRadius, animated: shouldAnimateResize, useEaseOut: useSmoothEase)
       let bgAlpha = theme.backgroundColor.usingColorSpace(.sRGB)?.alphaComponent ?? 1.0
-      let tint = bgAlpha < 0.99
-        ? theme.backgroundColor
-        : theme.backgroundColor.withAlphaComponent(darkAppearance ? 0.16 : 0.20)
-      gridCardClipLayer.backgroundColor = tint.cgColor
-      gridCardClipLayer.borderWidth = 0.5
-      gridCardClipLayer.borderColor = NSColor.labelColor.withAlphaComponent(darkAppearance ? 0.20 : 0.12).cgColor
+      let tint = bgAlpha < 0.99 ? theme.backgroundColor : theme.backgroundColor.withAlphaComponent(darkAppearance ? 0.16 : 0.20)
+      layers.cardClip.backgroundColor = tint.cgColor
+      layers.cardClip.borderWidth = 0.5
+      layers.cardClip.borderColor = NSColor.labelColor.withAlphaComponent(darkAppearance ? 0.20 : 0.12).cgColor
     case .solid:
-      gridShadowLayer.isHidden = false
-      gridShadowLayer.backgroundColor = theme.backgroundColor.cgColor
-      gridShadowLayer.shadowOpacity = darkAppearance ? 0.42 : 0.18
-      applyBoxRect(targetCardRect, from: fromCardRect, to: gridShadowLayer, cornerRadius: cardCornerRadius, animated: shouldAnimateResize, useEaseOut: false)
-      gridCardClipLayer.backgroundColor = nil
+      layers.shadow.isHidden = false
+      layers.shadow.backgroundColor = theme.backgroundColor.cgColor
+      layers.shadow.shadowOpacity = darkAppearance ? 0.42 : 0.18
+      applyBoxRect(targetCardRect, from: fromCardRect, to: layers.shadow, cornerRadius: cardCornerRadius, animated: shouldAnimateResize, useEaseOut: false)
+      layers.cardClip.backgroundColor = nil
       if theme.borderLineWidth > 0, let color = theme.borderColor {
-        gridCardClipLayer.borderWidth = theme.borderLineWidth
-        gridCardClipLayer.borderColor = color.cgColor
+        layers.cardClip.borderWidth = theme.borderLineWidth
+        layers.cardClip.borderColor = color.cgColor
       } else {
-        gridCardClipLayer.borderWidth = 0.5
-        gridCardClipLayer.borderColor = NSColor.labelColor.withAlphaComponent(darkAppearance ? 0.15 : 0.10).cgColor
+        layers.cardClip.borderWidth = 0.5
+        layers.cardClip.borderColor = NSColor.labelColor.withAlphaComponent(darkAppearance ? 0.15 : 0.10).cgColor
       }
     }
-    applyBoxRect(targetCardRect, from: fromCardRect, to: gridCardClipLayer, cornerRadius: cardCornerRadius, animated: shouldAnimateResize, useEaseOut: useSmoothEase)
+    applyBoxRect(targetCardRect, from: fromCardRect, to: layers.cardClip, cornerRadius: cardCornerRadius, animated: shouldAnimateResize, useEaseOut: useSmoothEase)
 
     if let overlayLayer = gridOverlayView.layer {
       overlayLayer.removeAnimation(forKey: "gridTextFade")
@@ -579,61 +593,58 @@ private extension SquirrelView {
     }
   }
 
-  // swiftlint:disable:next cyclomatic_complexity
-  func updateGridPreeditAndHighlightLayers(
-    layout: SquirrelGridLayout,
-    shouldAnimate: Bool,
-    expandChanged: Bool
-  ) {
+  func applyGridHoverLayer(hoverRect: NSRect?, activeCellRect: NSRect, animated: Bool) {
     let theme = currentTheme
+    let cellRadius = max(theme.hilitedCornerRadius, 4)
+    if let hoverRect, hoverRect != activeCellRect {
+      gridLayers.hover.isHidden = false
+      gridLayers.hover.backgroundColor = theme.resolvedGridHoverBackColor.cgColor
+      applyAnimatedRect(hoverRect, to: gridLayers.hover, cornerRadius: cellRadius, animated: animated)
+    } else {
+      gridLayers.hover.isHidden = true
+    }
+  }
+
+  // swiftlint:disable:next cyclomatic_complexity
+  func updateGridPreeditAndHighlightLayers(layout: SquirrelGridLayout, shouldAnimate: Bool, expandChanged: Bool) {
+    let theme = currentTheme
+    let layers = gridLayers
     let darkAppearance = isEffectiveAppearanceDark
     if !layout.preeditRect.isEmpty, let color = theme.preeditBackgroundColor {
-      gridPreeditBgLayer.isHidden = false
-      gridPreeditBgLayer.frame = NSRect(
-        x: 0,
-        y: 0,
-        width: layout.panelSize.width,
-        height: layout.preeditRect.maxY + theme.preeditLinespace / 2
-      )
-      gridPreeditBgLayer.backgroundColor = color.cgColor
+      layers.preeditBg.isHidden = false
+      layers.preeditBg.frame = NSRect(x: 0, y: 0, width: layout.panelSize.width, height: layout.preeditRect.maxY + theme.preeditLinespace / 2)
+      layers.preeditBg.backgroundColor = color.cgColor
     } else {
-      gridPreeditBgLayer.isHidden = true
+      layers.preeditBg.isHidden = true
     }
 
     if !layout.preeditHighlightedRect.isEmpty, let color = theme.highlightedPreeditColor {
-      gridPreeditHighlightLayer.isHidden = false
-      gridPreeditHighlightLayer.frame = layout.preeditHighlightedRect
-      gridPreeditHighlightLayer.cornerRadius = max(theme.hilitedCornerRadius, 3)
-      gridPreeditHighlightLayer.backgroundColor = color.cgColor
+      layers.preeditHighlight.isHidden = false
+      layers.preeditHighlight.frame = layout.preeditHighlightedRect
+      layers.preeditHighlight.cornerRadius = max(theme.hilitedCornerRadius, 3)
+      layers.preeditHighlight.backgroundColor = color.cgColor
     } else {
-      gridPreeditHighlightLayer.isHidden = true
+      layers.preeditHighlight.isHidden = true
     }
 
     let cellRadius = max(theme.hilitedCornerRadius, 4)
+    applyGridHoverLayer(hoverRect: layout.hoveredCellRect, activeCellRect: layout.activeCellRect, animated: shouldAnimate)
 
-    if let hoverRect = layout.hoveredCellRect, hoverRect != layout.activeCellRect {
-      gridHoverLayer.isHidden = false
-      gridHoverLayer.backgroundColor = theme.resolvedGridHoverBackColor.cgColor
-      applyAnimatedRect(hoverRect, to: gridHoverLayer, cornerRadius: cellRadius, animated: shouldAnimate)
-    } else {
-      gridHoverLayer.isHidden = true
+    if let pillLayer = gridActivePillView.layer, layers.activeCell.superlayer !== pillLayer {
+      pillLayer.addSublayer(layers.activeCell)
     }
-
-    if let pillLayer = gridActivePillView.layer, gridActiveCellLayer.superlayer !== pillLayer {
-      pillLayer.addSublayer(gridActiveCellLayer)
-    }
-    gridActiveCellLayer.zPosition = 5
-    gridFallbackActiveCellLayer.zPosition = 5
+    layers.activeCell.zPosition = 5
+    layers.fallbackActiveCell.zPosition = 5
 
     if let color = theme.highlightedBackColor, !layout.activeCellRect.isEmpty {
       if layout.usePillTextMask {
-        gridFallbackActiveCellLayer.isHidden = true
+        layers.fallbackActiveCell.isHidden = true
         gridActivePillView.isHidden = false
         gridHighlightOverlayView.isHidden = false
-        gridActiveCellLayer.isHidden = false
-        gridActiveCellLayer.backgroundColor = color.cgColor
-        applyPillShadow(to: gridActiveCellLayer, shadowSize: theme.shadowSize)
-        applyAnimatedRect(layout.activeCellRect, to: gridActiveCellLayer, cornerRadius: cellRadius, animated: shouldAnimate)
+        layers.activeCell.isHidden = false
+        layers.activeCell.backgroundColor = color.cgColor
+        applyPillShadow(to: layers.activeCell, shadowSize: theme.shadowSize)
+        applyAnimatedRect(layout.activeCellRect, to: layers.activeCell, cornerRadius: cellRadius, animated: shouldAnimate)
         if let hiLayer = gridHighlightOverlayView.layer {
           if hiLayer.mask !== gridHighlightOverlayView.gridActiveTextMaskLayer {
             hiLayer.mask = gridHighlightOverlayView.gridActiveTextMaskLayer
@@ -643,49 +654,47 @@ private extension SquirrelView {
       } else {
         gridActivePillView.isHidden = true
         gridHighlightOverlayView.isHidden = true
-        gridActiveCellLayer.isHidden = true
-        gridFallbackActiveCellLayer.isHidden = false
-        gridFallbackActiveCellLayer.backgroundColor = color.cgColor
-        applyPillShadow(to: gridFallbackActiveCellLayer, shadowSize: theme.shadowSize)
-        applyAnimatedRect(layout.activeCellRect, to: gridFallbackActiveCellLayer, cornerRadius: cellRadius, animated: shouldAnimate)
+        layers.activeCell.isHidden = true
+        layers.fallbackActiveCell.isHidden = false
+        layers.fallbackActiveCell.backgroundColor = color.cgColor
+        applyPillShadow(to: layers.fallbackActiveCell, shadowSize: theme.shadowSize)
+        applyAnimatedRect(layout.activeCellRect, to: layers.fallbackActiveCell, cornerRadius: cellRadius, animated: shouldAnimate)
       }
     } else {
       gridActivePillView.isHidden = true
       gridHighlightOverlayView.isHidden = true
-      gridActiveCellLayer.isHidden = true
-      gridFallbackActiveCellLayer.isHidden = true
+      layers.activeCell.isHidden = true
+      layers.fallbackActiveCell.isHidden = true
     }
 
     // Active row highlight/border: keep border above pill when usePillTextMask is active.
     switch theme.gridRowStyle {
     case .border:
       if layout.usePillTextMask, let pillLayer = gridActivePillView.layer {
-        if gridActiveRowBorderLayer.superlayer !== pillLayer {
-          pillLayer.addSublayer(gridActiveRowBorderLayer)
-        }
-      } else if gridActiveRowBorderLayer.superlayer !== gridCardClipLayer {
-        gridCardClipLayer.addSublayer(gridActiveRowBorderLayer)
+        if layers.activeRowBorder.superlayer !== pillLayer { pillLayer.addSublayer(layers.activeRowBorder) }
+      } else if layers.activeRowBorder.superlayer !== layers.cardClip {
+        layers.cardClip.addSublayer(layers.activeRowBorder)
       }
-      gridActiveRowBorderLayer.zPosition = 10
-      gridActiveRowBorderLayer.backgroundColor = nil
-      gridActiveRowBorderLayer.borderWidth = 1.5
-      gridActiveRowBorderLayer.borderColor = theme.resolvedGridRowBorderColor.cgColor
+      layers.activeRowBorder.zPosition = 10
+      layers.activeRowBorder.backgroundColor = nil
+      layers.activeRowBorder.borderWidth = 1.5
+      layers.activeRowBorder.borderColor = theme.resolvedGridRowBorderColor.cgColor
     case .native:
-      if gridActiveRowBorderLayer.superlayer !== gridCardClipLayer {
-        gridCardClipLayer.insertSublayer(gridActiveRowBorderLayer, at: 0)
+      if layers.activeRowBorder.superlayer !== layers.cardClip {
+        layers.cardClip.insertSublayer(layers.activeRowBorder, at: 0)
       }
-      gridActiveRowBorderLayer.zPosition = 0
-      gridActiveRowBorderLayer.borderWidth = 0
-      gridActiveRowBorderLayer.backgroundColor = NSColor.labelColor.withAlphaComponent(darkAppearance ? 0.07 : 0.045).cgColor
+      layers.activeRowBorder.zPosition = 0
+      layers.activeRowBorder.borderWidth = 0
+      layers.activeRowBorder.backgroundColor = NSColor.labelColor.withAlphaComponent(darkAppearance ? 0.07 : 0.045).cgColor
     }
     if layout.isExpanded && !layout.activeRowRect.isEmpty {
-      gridActiveRowBorderLayer.isHidden = false
-      applyAnimatedRect(layout.activeRowRect, to: gridActiveRowBorderLayer, cornerRadius: max(cellRadius, 6), animated: shouldAnimate && gridAnimationState.lastExpanded)
-      applyOpacity(1, to: gridActiveRowBorderLayer, animated: shouldAnimate && expandChanged)
+      layers.activeRowBorder.isHidden = false
+      applyAnimatedRect(layout.activeRowRect, to: layers.activeRowBorder, cornerRadius: max(cellRadius, 6), animated: shouldAnimate && gridAnimationState.lastExpanded)
+      applyOpacity(1, to: layers.activeRowBorder, animated: shouldAnimate && expandChanged)
     } else {
-      applyOpacity(0, to: gridActiveRowBorderLayer, animated: shouldAnimate && expandChanged)
+      applyOpacity(0, to: layers.activeRowBorder, animated: shouldAnimate && expandChanged)
       if !shouldAnimate || !expandChanged {
-        gridActiveRowBorderLayer.isHidden = true
+        layers.activeRowBorder.isHidden = true
       }
     }
   }
@@ -701,49 +710,46 @@ private extension SquirrelView {
     }
   }
 
-  func updateGridChromeLayers(
-    layout: SquirrelGridLayout,
-    shouldAnimate: Bool,
-    expandChanged: Bool
-  ) {
+  func updateGridChromeLayers(layout: SquirrelGridLayout, shouldAnimate: Bool, expandChanged: Bool) {
     let theme = currentTheme
+    let layers = gridLayers
     if let divRect = layout.chevronDividerRect {
-      gridDividerLayer.isHidden = false
-      gridDividerLayer.frame = divRect
-      gridDividerLayer.backgroundColor = NSColor.separatorColor.withAlphaComponent(0.35).cgColor
+      layers.divider.isHidden = false
+      layers.divider.frame = divRect
+      layers.divider.backgroundColor = NSColor.separatorColor.withAlphaComponent(0.35).cgColor
     } else {
-      gridDividerLayer.isHidden = true
+      layers.divider.isHidden = true
     }
 
     if let buttonRect = layout.expandButtonRect {
-      gridChevronLayer.isHidden = false
+      layers.chevron.isHidden = false
       let chevronColor = (theme.labelAttrs[.foregroundColor] as? NSColor) ?? NSColor.secondaryLabelColor
-      gridChevronLayer.strokeColor = chevronColor.cgColor
+      layers.chevron.strokeColor = chevronColor.cgColor
       let halfW: CGFloat = 4.0
       let halfH: CGFloat = 2.2
       let chevronPath = CGMutablePath()
       chevronPath.move(to: NSPoint(x: -halfW, y: -halfH))
       chevronPath.addLine(to: NSPoint(x: 0, y: halfH))
       chevronPath.addLine(to: NSPoint(x: halfW, y: -halfH))
-      gridChevronLayer.path = chevronPath
-      gridChevronLayer.bounds = NSRect(x: -halfW - 2, y: -halfH - 2, width: (halfW + 2) * 2, height: (halfH + 2) * 2)
-      gridChevronLayer.position = NSPoint(x: buttonRect.midX, y: buttonRect.midY)
+      layers.chevron.path = chevronPath
+      layers.chevron.bounds = NSRect(x: -halfW - 2, y: -halfH - 2, width: (halfW + 2) * 2, height: (halfH + 2) * 2)
+      layers.chevron.position = NSPoint(x: buttonRect.midX, y: buttonRect.midY)
 
       let targetAngle: CGFloat = layout.isExpanded ? .pi : 0
-      let fromAngle = (gridChevronLayer.presentation()?.value(forKeyPath: "transform.rotation.z") as? CGFloat) ?? (gridAnimationState.lastExpanded ? .pi : 0)
-      gridChevronLayer.transform = CATransform3DMakeRotation(targetAngle, 0, 0, 1)
+      let fromAngle = (layers.chevron.presentation()?.value(forKeyPath: "transform.rotation.z") as? CGFloat) ?? (gridAnimationState.lastExpanded ? .pi : 0)
+      layers.chevron.transform = CATransform3DMakeRotation(targetAngle, 0, 0, 1)
       if shouldAnimate && expandChanged {
         let rotAnim = CABasicAnimation(keyPath: "transform.rotation.z")
         rotAnim.fromValue = fromAngle
         rotAnim.toValue = targetAngle
         rotAnim.duration = 0.14
         rotAnim.timingFunction = CAMediaTimingFunction(name: .easeOut)
-        gridChevronLayer.add(rotAnim, forKey: "chevronRotation")
+        layers.chevron.add(rotAnim, forKey: "chevronRotation")
       } else {
-        gridChevronLayer.removeAnimation(forKey: "chevronRotation")
+        layers.chevron.removeAnimation(forKey: "chevronRotation")
       }
     } else {
-      gridChevronLayer.isHidden = true
+      layers.chevron.isHidden = true
     }
   }
 

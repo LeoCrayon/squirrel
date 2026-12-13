@@ -7,9 +7,37 @@ import AppKit
 
 enum SquirrelGridLayoutEngine {
   struct CellFormatContext {
-    let selectLabels: [String]
     let theme: SquirrelTheme
     let specialCommentIndices: [ReservedPropertyKey: Set<Int>]
+    let hasLabelPlaceholder: Bool
+    let hasCommentPlaceholder: Bool
+    let resolvedLabels: [String]
+    let singleLineParagraphStyle: NSParagraphStyle
+
+    init(
+      selectLabels: [String],
+      theme: SquirrelTheme,
+      specialCommentIndices: [ReservedPropertyKey: Set<Int>]
+    ) {
+      self.theme = theme
+      self.specialCommentIndices = specialCommentIndices
+      self.hasLabelPlaceholder = theme.candidateFormat.contains("[label]")
+      self.hasCommentPlaceholder = theme.candidateFormat.contains("[comment]")
+      self.resolvedLabels = SquirrelGridLayoutEngine.explicitLabels(from: selectLabels)
+      let style = NSMutableParagraphStyle()
+      style.lineBreakMode = .byTruncatingTail
+      self.singleLineParagraphStyle = style
+    }
+
+    func labelString(for slot: Int) -> String {
+      if slot >= 0 && slot < resolvedLabels.count {
+        return resolvedLabels[slot]
+      } else if slot == 9 {
+        return "0"
+      } else {
+        return "\(slot + 1)"
+      }
+    }
   }
 
   static func explicitLabels(from selectLabels: [String]) -> [String] {
@@ -81,12 +109,14 @@ enum SquirrelGridLayoutEngine {
       }
     }
 
-    let label = theme.candidateFormat.contains(/\[label\]/) ? labelString(for: slot, selectLabels: context.selectLabels) : ""
+    let label = context.hasLabelPlaceholder ? context.labelString(for: slot) : ""
     let candText = candidate.text.precomposedStringWithCanonicalMapping
     let commentText = candidate.comment.precomposedStringWithCanonicalMapping
 
     let line = NSMutableAttributedString(string: theme.candidateFormat, attributes: labelAttrs)
-    replace(placeholder: "[label]", in: line, with: NSAttributedString(string: label, attributes: labelAttrs))
+    if context.hasLabelPlaceholder {
+      replace(placeholder: "[label]", in: line, with: NSAttributedString(string: label, attributes: labelAttrs))
+    }
 
     // Hide label on inactive rows while preserving exact horizontal alignment.
     if !showLabel, let candPlaceholderRange = line.string.range(of: "[candidate]") {
@@ -97,14 +127,14 @@ enum SquirrelGridLayoutEngine {
     }
 
     replace(placeholder: "[candidate]", in: line, with: NSAttributedString(string: candText, attributes: attrs))
-    if commentText.isEmpty {
-      replace(placeholder: " [comment]", in: line, with: NSAttributedString(string: "", attributes: commentAttrs))
+    if context.hasCommentPlaceholder {
+      if commentText.isEmpty {
+        replace(placeholder: " [comment]", in: line, with: NSAttributedString(string: "", attributes: commentAttrs))
+      }
+      replace(placeholder: "[comment]", in: line, with: NSAttributedString(string: commentText, attributes: commentAttrs))
     }
-    replace(placeholder: "[comment]", in: line, with: NSAttributedString(string: commentText, attributes: commentAttrs))
 
-    let singleLineStyle = NSMutableParagraphStyle()
-    singleLineStyle.lineBreakMode = .byTruncatingTail
-    line.addAttribute(.paragraphStyle, value: singleLineStyle, range: NSRange(location: 0, length: line.length))
+    line.addAttribute(.paragraphStyle, value: context.singleLineParagraphStyle, range: NSRange(location: 0, length: line.length))
     return line
   }
 }
@@ -202,6 +232,7 @@ extension SquirrelGridLayoutEngine {
       }
 
       if baseCols % 2 == 0 && chosenSpan == 2 && nextCol % 2 == 1,
+         currentRowCells.count < effectiveMaxCols,
          nextCol + 1 + chosenSpan <= baseCols,
          !currentRowCells.isEmpty {
         let lastIdx = currentRowCells.count - 1

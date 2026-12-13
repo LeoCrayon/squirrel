@@ -31,18 +31,7 @@ final class SquirrelView: NSView {
   let gridHighlightOverlayView: SquirrelGridOverlayView
   var gridLayout: SquirrelGridLayout?
   var gridContentOrigin = NSPoint(x: SquirrelView.gridShadowPadding, y: SquirrelView.gridShadowPadding)
-
-  var gridRootLayer: CALayer?
-  lazy var gridShadowLayer = CALayer()
-  lazy var gridCardClipLayer = CALayer()
-  lazy var gridPreeditBgLayer = CALayer()
-  lazy var gridPreeditHighlightLayer = CALayer()
-  lazy var gridHoverLayer = CALayer()
-  lazy var gridActiveCellLayer = CALayer()
-  lazy var gridFallbackActiveCellLayer = CALayer()
-  lazy var gridActiveRowBorderLayer = CALayer()
-  lazy var gridDividerLayer = CALayer()
-  lazy var gridChevronLayer = CAShapeLayer()
+  lazy var gridLayers = SquirrelGridLayers()
   var gridAnimationState = SquirrelGridAnimationState()
 
   private let squirrelLayoutDelegate: SquirrelLayoutDelegate

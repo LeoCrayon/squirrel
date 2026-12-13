@@ -71,6 +71,8 @@ struct SquirrelGridState {
   var commentMarks: [ReservedPropertyKey: Set<Int>] = [:]
   var packedRows: SquirrelGridPackedRows?
   var currentLayout: SquirrelGridLayout?
+  var cellWidthCache: [SquirrelGridWidthKey: CGFloat] = [:]
+  var measureSignature: SquirrelGridMeasureSignature?
   var panelPreedit = ""
   var panelSelRange: NSRange = .empty
   var panelCaretPos = 0
@@ -87,6 +89,8 @@ struct SquirrelGridState {
     commentMarks = [:]
     packedRows = nil
     currentLayout = nil
+    cellWidthCache = [:]
+    measureSignature = nil
     panelPreedit = ""
     panelSelRange = .empty
     panelCaretPos = 0
@@ -105,6 +109,7 @@ struct SquirrelGridState {
     hasMore = false
     packedRows = nil
     currentLayout = nil
+    cellWidthCache = [:]
     hoveredGlobalIndex = nil
     if !preservingExpanded {
       activeRow = 0
@@ -114,8 +119,15 @@ struct SquirrelGridState {
     }
   }
 
-  func candidatesMatchCurrentPage(_ pageCandidates: [SquirrelGridCandidate], pageStart: Int) -> Bool {
+  func candidatesMatchCurrentPage(
+    _ pageCandidates: [SquirrelGridCandidate],
+    pageStart: Int,
+    isLastPage: Bool = false
+  ) -> Bool {
     guard pageStart >= 0, pageStart + pageCandidates.count <= candidates.count else {
+      return false
+    }
+    if isLastPage && candidates.count != pageStart + pageCandidates.count {
       return false
     }
     for (offset, cand) in pageCandidates.enumerated() where candidates[pageStart + offset] != cand {
@@ -152,6 +164,25 @@ struct SquirrelGridState {
       }
     }
     return nil
+  }
+
+  @discardableResult
+  mutating func selectCandidate(
+    globalIndex: Int,
+    in rows: [SquirrelGridRow],
+    visibleRows: Int,
+    topMargin: Int,
+    bottomMargin: Int
+  ) -> Bool {
+    guard let pos = locateCandidate(globalIndex, in: rows) else { return false }
+    activeRow = pos.row
+    activeCellIndex = pos.cell
+    let cell = rows[pos.row].cells[pos.cell]
+    preferredCenterX = cell.xOffset + cell.width / 2
+    if isExpanded {
+      updateViewport(totalRows: rows.count, visibleRows: visibleRows, topMargin: topMargin, bottomMargin: bottomMargin)
+    }
+    return true
   }
 
   mutating func collapsePreserving(globalIndex: Int?, collapsedRows: [SquirrelGridRow]) {

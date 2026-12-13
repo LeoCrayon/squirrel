@@ -34,14 +34,10 @@ extension SquirrelInputController {
       let targetCount = max(gridState.candidates.count, (panel.gridVisibleRowsConfig + 4) * maxCols)
       fetchGridCandidates(minCount: targetCount)
       let expandedPacked = ensurePackedRows(panel: panel)
-      if let target = currentGlobalIndex,
-         let pos = gridState.locateCandidate(target, in: expandedPacked.allRows) {
-        gridState.activeRow = pos.row
-        gridState.activeCellIndex = pos.cell
-        let cell = expandedPacked.allRows[pos.row].cells[pos.cell]
-        gridState.preferredCenterX = cell.xOffset + cell.width / 2
-        gridState.updateViewport(
-          totalRows: expandedPacked.allRows.count,
+      if let target = currentGlobalIndex {
+        gridState.selectCandidate(
+          globalIndex: target,
+          in: expandedPacked.allRows,
           visibleRows: panel.gridVisibleRowsConfig,
           topMargin: panel.gridTopMarginConfig,
           bottomMargin: panel.gridBottomMarginConfig
@@ -82,7 +78,9 @@ extension SquirrelInputController {
   func setGridHover(globalIndex: Int?) {
     guard gridState.hoveredGlobalIndex != globalIndex else { return }
     gridState.hoveredGlobalIndex = globalIndex
-    refreshGridPanelOnly()
+    if let panel = NSApp.squirrelAppDelegate.panel, panel.view.gridLayout != nil {
+      panel.updateGridHover(globalIndex: globalIndex)
+    }
   }
 
   // Remembers which keys the schema spells with, so that handleGridKey leaves them to librime.
@@ -116,7 +114,7 @@ extension SquirrelInputController {
     if compositionKey != gridState.compositionKey {
       gridState.reset()
       gridState.compositionKey = compositionKey
-    } else if !gridState.candidatesMatchCurrentPage(pageCandidates, pageStart: pageStart) {
+    } else if !gridState.candidatesMatchCurrentPage(pageCandidates, pageStart: pageStart, isLastPage: ctx.menu.is_last_page) {
       gridState.invalidateCandidates(preservingExpanded: gridState.isExpanded)
     }
 
@@ -138,25 +136,20 @@ extension SquirrelInputController {
 
     var packed = ensurePackedRows(panel: panel)
     if gridState.currentGlobalIndex() != rimeGlobalHighlight {
-      if let pos = gridState.locateCandidate(rimeGlobalHighlight, in: packed.allRows) {
-        gridState.activeRow = pos.row
-        gridState.activeCellIndex = pos.cell
-        let cell = packed.allRows[pos.row].cells[pos.cell]
-        gridState.preferredCenterX = cell.xOffset + cell.width / 2
-      } else if !gridState.isExpanded, rimeGlobalHighlight < gridState.candidates.count {
+      let selected = gridState.selectCandidate(
+        globalIndex: rimeGlobalHighlight,
+        in: packed.allRows,
+        visibleRows: panel.gridVisibleRowsConfig,
+        topMargin: panel.gridTopMarginConfig,
+        bottomMargin: panel.gridBottomMarginConfig
+      )
+      if !selected && !gridState.isExpanded && rimeGlobalHighlight < gridState.candidates.count {
         gridState.isExpanded = true
         gridState.packedRows = nil
         packed = ensurePackedRows(panel: panel)
-        if let pos = gridState.locateCandidate(rimeGlobalHighlight, in: packed.allRows) {
-          gridState.activeRow = pos.row
-          gridState.activeCellIndex = pos.cell
-          let cell = packed.allRows[pos.row].cells[pos.cell]
-          gridState.preferredCenterX = cell.xOffset + cell.width / 2
-        }
-      }
-      if gridState.isExpanded {
-        gridState.updateViewport(
-          totalRows: packed.allRows.count,
+        gridState.selectCandidate(
+          globalIndex: rimeGlobalHighlight,
+          in: packed.allRows,
           visibleRows: panel.gridVisibleRowsConfig,
           topMargin: panel.gridTopMarginConfig,
           bottomMargin: panel.gridBottomMarginConfig
@@ -300,17 +293,13 @@ private extension SquirrelInputController {
     }
     ensureRowsLoaded(throughRow: gridState.activeRow + panel.gridVisibleRowsConfig + 2, maxCols: maxCols, panel: panel)
     packed = ensurePackedRows(panel: panel)
-    if let pos = gridState.locateCandidate(nextGlobalIndex, in: packed.allRows) {
-      gridState.activeRow = pos.row
-      gridState.activeCellIndex = pos.cell
-      let nextCell = packed.allRows[pos.row].cells[pos.cell]
-      gridState.preferredCenterX = nextCell.xOffset + nextCell.width / 2
-      gridState.updateViewport(
-        totalRows: packed.allRows.count,
-        visibleRows: panel.gridVisibleRowsConfig,
-        topMargin: panel.gridTopMarginConfig,
-        bottomMargin: panel.gridBottomMarginConfig
-      )
+    if gridState.selectCandidate(
+      globalIndex: nextGlobalIndex,
+      in: packed.allRows,
+      visibleRows: panel.gridVisibleRowsConfig,
+      topMargin: panel.gridTopMarginConfig,
+      bottomMargin: panel.gridBottomMarginConfig
+    ) {
       syncGridHighlightAndRefresh(panel: panel)
     } else if gridState.applyRightMove(
       rows: packed.allRows,
@@ -374,6 +363,12 @@ private extension SquirrelInputController {
   @discardableResult
   func ensurePackedRows(panel: SquirrelPanel) -> SquirrelGridPackedRows {
     let maxCols = effectiveGridMaxColumns(panel)
+    let signature = panel.gridMeasureSignature(selectLabels: gridState.selectLabels)
+    if gridState.measureSignature != signature {
+      gridState.measureSignature = signature
+      gridState.cellWidthCache = [:]
+      gridState.packedRows = nil
+    }
     if let cached = gridState.packedRows,
        cached.candidateCount == gridState.candidates.count,
        cached.isExpanded == gridState.isExpanded,
@@ -381,7 +376,7 @@ private extension SquirrelInputController {
        cached.expandedColumns == panel.gridExpandedColumnsConfig {
       return cached
     }
-    let packed = panel.packGridRows(state: gridState, maxColumns: maxCols)
+    let packed = panel.packGridRows(state: &gridState, maxColumns: maxCols)
     gridState.packedRows = packed
     return packed
   }
@@ -392,13 +387,6 @@ private extension SquirrelInputController {
     panel.position = currentInputPosition(for: client, hasActiveComposition: true)
     panel.inputController = self
     panel.updateGrid(layout, preedit: gridState.panelPreedit, selRange: gridState.panelSelRange, caretPos: gridState.panelCaretPos)
-  }
-
-  func refreshGridPanelOnly() {
-    guard let panel = NSApp.squirrelAppDelegate.panel, !gridState.candidates.isEmpty else { return }
-    let packed = ensurePackedRows(panel: panel)
-    let layout = panel.buildGridLayout(packed: packed, state: gridState)
-    presentGridLayout(layout, panel: panel)
   }
 
   func syncGridHighlightAndRefresh(panel: SquirrelPanel) {

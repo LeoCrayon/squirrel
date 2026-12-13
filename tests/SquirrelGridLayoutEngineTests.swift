@@ -269,4 +269,24 @@ final class SquirrelGridLayoutEngineTests: XCTestCase {
     let farAway = NSRect(x: 1100, y: 700, width: 360, height: 190)
     XCTAssertFalse(SquirrelGridTransitionGeometry.canAnimate(from: belowRect, to: farAway, within: screen))
   }
+
+  func testEvenColumnAlignmentDoesNotStretchFullMaxColumnRow() {
+    let candidates = [
+      SquirrelGridCandidate(globalIndex: 0, text: "a", comment: ""),
+      SquirrelGridCandidate(globalIndex: 1, text: "b", comment: ""),
+      SquirrelGridCandidate(globalIndex: 2, text: "c", comment: ""),
+      SquirrelGridCandidate(globalIndex: 3, text: "wide", comment: "")
+    ]
+    // baseCols=6 (even), effectiveMaxCols=3: row 0 already has 3 cells (nextCol=3, odd).
+    // Candidate 3 ("wide", span 2) must flush to row 1 without stretching cell 2 on row 0.
+    let config = makeConfig(maxColumns: 3, expandedColumns: 6, isExpanded: true, targetGridWidth: 358, unitRefWidth: 58, colGap: 2)
+    let packed = SquirrelGridLayoutEngine.packRows(candidates: candidates, config: config) { cand, _ in
+      cand.text == "wide" ? 80 : 30
+    }
+    XCTAssertEqual(packed.allRows.count, 2)
+    XCTAssertEqual(packed.allRows[0].cells.count, 3)
+    XCTAssertEqual(packed.allRows[0].cells[2].colSpan, 1)
+    XCTAssertEqual(packed.allRows[1].cells.count, 1)
+    XCTAssertEqual(packed.allRows[1].cells[0].globalIndex, 3)
+  }
 }

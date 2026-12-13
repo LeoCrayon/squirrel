@@ -99,6 +99,26 @@ struct SquirrelGridLayout {
   let cellPaddingX: CGFloat
 }
 
+struct SquirrelGridWidthKey: Hashable {
+  let globalIndex: Int
+  let slot: Int
+}
+
+struct SquirrelGridMeasureSignature: Equatable {
+  let selectLabels: [String]
+  let candidateFormat: String
+  let fontName: String
+  let fontSize: CGFloat
+  let labelFontName: String
+  let labelFontSize: CGFloat
+  let commentFontName: String
+  let commentFontSize: CGFloat
+  let gridWidth: CGFloat
+  let screenWidth: CGFloat
+  let borderWidth: CGFloat
+  let gridRowStyle: SquirrelTheme.GridRowStyle
+}
+
 enum SquirrelGridHitResult: Equatable {
   case candidate(globalIndex: Int, row: Int, cellIndexInRow: Int)
   case toggleExpand
@@ -200,4 +220,19 @@ struct SquirrelGridCellTransitionSpec {
   let cell: SquirrelGridCell
   let fromDeltaX: CGFloat
   let fadeIn: Bool
+}
+
+// Owns the Core Animation layers used to render the expandable candidate grid.
+final class SquirrelGridLayers {
+  var root: CALayer?
+  let shadow = CALayer()
+  let cardClip = CALayer()
+  let preeditBg = CALayer()
+  let preeditHighlight = CALayer()
+  let hover = CALayer()
+  let activeCell = CALayer()
+  let fallbackActiveCell = CALayer()
+  let activeRowBorder = CALayer()
+  let divider = CALayer()
+  let chevron = CAShapeLayer()
 }
